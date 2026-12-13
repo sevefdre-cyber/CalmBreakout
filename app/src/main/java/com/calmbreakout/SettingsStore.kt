@@ -23,20 +23,75 @@ class SettingsStore(ctx: Context) {
     private val _flow = MutableStateFlow(load())
     val flow: StateFlow<Settings> = _flow
 
+    /** Incrémenté quand les seuils sont remplacés d'office (changement d'intervalle, réinitialisation) : l'UI rafraîchit ses champs. */
+    val epoch = MutableStateFlow(0)
+
     @Synchronized
     fun update(f: (Settings) -> Settings) {
-        val n = f(_flow.value)
+        val old = _flow.value
+        var n = f(old)
+        if (n.timeframe != old.timeframe) {
+            // Les seuils de l'ancien intervalle sont conservés, ceux du nouveau sont chargés
+            // (valeurs mémorisées, ou valeurs optimisées par défaut la première fois).
+            saveProfile(old.timeframe, old.profile())
+            n = n.withProfile(readProfile(n.timeframe) ?: Profiles.defaults(n.timeframe))
+            epoch.value = epoch.value + 1
+        }
         _flow.value = n
         save(n)
     }
 
+    /** Remet les seuils de l'intervalle courant à leurs valeurs optimisées par défaut. */
+    @Synchronized
+    fun resetProfile() {
+        val s = _flow.value
+        val n = s.withProfile(Profiles.defaults(s.timeframe))
+        _flow.value = n
+        save(n)
+        epoch.value = epoch.value + 1
+    }
+
     private fun dbl(k: String, d: Double) = plain.getString(k, null)?.toDoubleOrNull() ?: d
+
+    private fun readProfile(tf: String): Profile? {
+        if (!plain.contains("p.$tf.calmGapPct")) return null
+        val d = Profiles.defaults(tf)
+        return Profile(
+            calmGapPct = dbl("p.$tf.calmGapPct", d.calmGapPct),
+            calmBars = plain.getInt("p.$tf.calmBars", d.calmBars),
+            entryGapPct = dbl("p.$tf.entryGapPct", d.entryGapPct),
+            exitDropPct = dbl("p.$tf.exitDropPct", d.exitDropPct),
+            stopLossPct = dbl("p.$tf.stopLossPct", d.stopLossPct),
+            cooldownMin = plain.getInt("p.$tf.cooldownMin", d.cooldownMin),
+        )
+    }
+
+    private fun saveProfile(tf: String, p: Profile) {
+        plain.edit()
+            .putString("p.$tf.calmGapPct", p.calmGapPct.toString())
+            .putInt("p.$tf.calmBars", p.calmBars)
+            .putString("p.$tf.entryGapPct", p.entryGapPct.toString())
+            .putString("p.$tf.exitDropPct", p.exitDropPct.toString())
+            .putString("p.$tf.stopLossPct", p.stopLossPct.toString())
+            .putInt("p.$tf.cooldownMin", p.cooldownMin)
+            .apply() // écriture en arrière-plan
+    }
 
     private fun load(): Settings {
         val d = Settings()
-        // Anciens intervalles (1m, 3m, 5m) supprimés : on repart des seuils par défaut.
-        val legacy = plain.getString("timeframe", null)?.let { it !in TIMEFRAMES } ?: false
-        fun dbl(k: String, def: Double) = if (legacy) def else this.dbl(k, def)
+        val rawTf = plain.getString("timeframe", null)
+        val legacyTf = rawTf != null && rawTf !in TIMEFRAMES // anciens intervalles 1m/3m/5m
+        val tf = if (rawTf == null || legacyTf) d.timeframe else rawTf
+
+        // Priorité : profil mémorisé > anciennes valeurs globales (migration) > valeurs optimisées
+        val prof = readProfile(tf) ?: if (!legacyTf && plain.contains("calmGapPct")) {
+            Profile(
+                dbl("calmGapPct", d.calmGapPct), plain.getInt("calmBars", d.calmBars),
+                dbl("entryGapPct", d.entryGapPct), dbl("exitDropPct", d.exitDropPct),
+                dbl("stopLossPct", d.stopLossPct), plain.getInt("cooldownMin", d.cooldownMin)
+            )
+        } else Profiles.defaults(tf)
+
         val storedKey = secure.getString("apiKey", null)
         val storedSecret = secure.getString("apiSecret", null)
         return Settings(
@@ -45,18 +100,15 @@ class SettingsStore(ctx: Context) {
             apiSecret = if (storedSecret.isNullOrBlank()) BuildConfig.BINANCE_API_SECRET else storedSecret,
             realMarketData = plain.getBoolean("realMarketData", d.realMarketData),
             autoTrade = plain.getBoolean("autoTrade", d.autoTrade),
-            timeframe = if (legacy) d.timeframe else (plain.getString("timeframe", d.timeframe) ?: d.timeframe),
+            timeframe = tf,
             signalOnClose = plain.getBoolean("signalOnClose", d.signalOnClose),
-            calmGapPct = dbl("calmGapPct", d.calmGapPct),
-            calmBars = if (legacy) d.calmBars else plain.getInt("calmBars", d.calmBars),
-            entryGapPct = dbl("entryGapPct", d.entryGapPct),
-            exitDropPct = dbl("exitDropPct", d.exitDropPct),
-            stopLossPct = dbl("stopLossPct", d.stopLossPct),
             quoteAmount = dbl("quoteAmount", d.quoteAmount),
             maxPositions = plain.getInt("maxPositions", d.maxPositions),
-            cooldownMin = plain.getInt("cooldownMin", d.cooldownMin),
             minVolume24h = dbl("minVolume24h", d.minVolume24h),
-        )
+            minPrice = dbl("minPrice", d.minPrice),
+            maxPrice = dbl("maxPrice", d.maxPrice),
+            excluded = plain.getString("excluded", "") ?: "",
+        ).withProfile(prof)
     }
 
     private fun save(s: Settings) {
@@ -66,15 +118,13 @@ class SettingsStore(ctx: Context) {
             .putBoolean("autoTrade", s.autoTrade)
             .putString("timeframe", s.timeframe)
             .putBoolean("signalOnClose", s.signalOnClose)
-            .putString("calmGapPct", s.calmGapPct.toString())
-            .putInt("calmBars", s.calmBars)
-            .putString("entryGapPct", s.entryGapPct.toString())
-            .putString("exitDropPct", s.exitDropPct.toString())
-            .putString("stopLossPct", s.stopLossPct.toString())
             .putString("quoteAmount", s.quoteAmount.toString())
             .putInt("maxPositions", s.maxPositions)
-            .putInt("cooldownMin", s.cooldownMin)
             .putString("minVolume24h", s.minVolume24h.toString())
+            .putString("minPrice", s.minPrice.toString())
+            .putString("maxPrice", s.maxPrice.toString())
+            .putString("excluded", s.excluded)
             .apply()
+        saveProfile(s.timeframe, s.profile())
     }
 }

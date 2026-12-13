@@ -13,7 +13,11 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -44,9 +48,21 @@ object Universe {
         "BCH", "XTZ", "FIL", "AAVE", "SUSHI", "1INCH", "UNI", "DOGE", "AVAX", "MATIC", "SOL"
     )
 
-    fun eligible(base: String): Boolean {
-        if (base in stable) return false
-        if (base.startsWith("USD") || base.endsWith("USD")) return false
+    private val extraStable = setOf("EURC", "EURT", "EURS", "USDX", "USDJ", "CUSD", "ZUSD", "OUSD", "MIM", "MAI", "CRVUSD", "GHO", "TUSDB")
+
+    /** Stablecoin détecté au comportement : prix ≈ 1 $ et amplitude 24 h ≤ 1,2 %. */
+    fun looksStable(t: Ticker): Boolean {
+        if (t.price <= 0.0 || t.high <= 0.0) return false
+        return abs(t.price - 1.0) <= 0.03 && (t.high - t.low) / t.price <= 0.012
+    }
+
+    fun parseExcluded(raw: String): Set<String> =
+        raw.split(',', ';', ' ', '\n').map { it.trim().uppercase().removeSuffix("USDT") }.filter { it.isNotEmpty() }.toSet()
+
+    fun eligible(base: String, excluded: Set<String> = emptySet()): Boolean {
+        if (base in excluded) return false
+        if (base in stable || base in extraStable) return false
+        if (base.contains("USD")) return false
         if (base.endsWith("DOWN") || base.endsWith("BULL") || base.endsWith("BEAR")) return false
         if (base.endsWith("UP") && base.removeSuffix("UP") in majors) return false
         return true
@@ -135,7 +151,31 @@ class Engine(private val app: Context) {
     private var keyWarned = false
     private var job: Job? = null
 
+    private var exclRaw = ""
+    private var exclSet: Set<String> = emptySet()
+    private fun excluded(s: Settings): Set<String> {
+        if (s.excluded != exclRaw) {
+            exclRaw = s.excluded
+            exclSet = Universe.parseExcluded(s.excluded)
+        }
+        return exclSet
+    }
+
+    private fun priceOk(p: Double, s: Settings) =
+        (s.minPrice <= 0.0 || p >= s.minPrice) && (s.maxPrice <= 0.0 || p <= s.maxPrice)
+
+    private fun passes(st: SymState, s: Settings): Boolean {
+        val base = rules[st.symbol]?.base ?: return false
+        return priceOk(st.price, s) && Universe.eligible(base, excluded(s))
+    }
+
     init {
+        // Changer d'intervalle ou de source de données redémarre le scan : les seuils et les bougies doivent concorder.
+        scope.launch {
+            store.flow.map { it.timeframe to it.realMarketData }.distinctUntilChanged().drop(1).collect {
+                if (running.value) restart()
+            }
+        }
         files.loadPositions().forEach { open[it.symbol] = it }
         journal.value = files.loadTrades().reversed()
         publishPositions()
@@ -156,6 +196,17 @@ class Engine(private val app: Context) {
                 stream.stop()
                 running.value = false
             }
+        }
+    }
+
+    private fun restart() {
+        scope.launch {
+            log("Intervalle ou source modifié : redémarrage du scan")
+            val j = job
+            job = null
+            j?.cancelAndJoin()
+            stream.stop()
+            start()
         }
     }
 
@@ -229,12 +280,14 @@ class Engine(private val app: Context) {
 
         val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
         status.value = "Chargement des marchés…"
+        val excl = Universe.parseExcluded(s.excluded)
         val universe = api.tickers(rest).filter { t ->
             val r = rules[t.symbol]
-            r != null && Universe.eligible(r.base) && t.quoteVolume >= s.minVolume24h
+            r != null && Universe.eligible(r.base, excl) && !Universe.looksStable(t) &&
+                t.quoteVolume >= s.minVolume24h && priceOk(t.price, s)
         }
         if (universe.isEmpty()) {
-            status.value = "Aucun jeton éligible : baissez le volume minimum"
+            status.value = "Aucun jeton éligible : élargissez le volume minimum ou l'intervalle de prix"
             running.value = false
             return
         }
@@ -324,7 +377,7 @@ class Engine(private val app: Context) {
         if (!st.armed || g < s.entryGapPct || g <= prev) return
         if (sym in buying || open.size + buying.size >= s.maxPositions) return
         if (now - st.lastTrade < s.cooldownMin * 60_000L) return
-        if (st.volume24h < s.minVolume24h || st.bars < 30) return
+        if (st.volume24h < s.minVolume24h || st.bars < 30 || !passes(st, s)) return
         openPosition(st, g, s)
     }
 
@@ -408,7 +461,7 @@ class Engine(private val app: Context) {
     // ---- Publication vers l'UI
     private fun publish() {
         val s = store.flow.value
-        val list = states.values.filter { it.price > 0 && !it.ema25.isNaN() }.map { st ->
+        val list = states.values.filter { it.price > 0 && !it.ema25.isNaN() && (it.symbol in open || passes(it, s)) }.map { st ->
             val g = st.liveGap
             val phase = when {
                 st.symbol in open || (st.armed && g >= s.entryGapPct) -> Phase.BREAKOUT

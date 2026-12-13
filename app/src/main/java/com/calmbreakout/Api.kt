@@ -54,7 +54,9 @@ class Api(private val client: OkHttpClient) {
             Ticker(
                 o.getString("symbol"),
                 o.optString("lastPrice", "0").toDoubleOrNull() ?: 0.0,
-                o.optString("quoteVolume", "0").toDoubleOrNull() ?: 0.0
+                o.optString("quoteVolume", "0").toDoubleOrNull() ?: 0.0,
+                o.optString("highPrice", "0").toDoubleOrNull() ?: 0.0,
+                o.optString("lowPrice", "0").toDoubleOrNull() ?: 0.0
             )
         }
     }

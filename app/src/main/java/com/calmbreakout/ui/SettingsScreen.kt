@@ -22,6 +22,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +55,8 @@ import java.math.BigDecimal
 fun SettingsScreen(pad: PaddingValues) {
     val e = TradingApp.engine
     val s by e.store.flow.collectAsState()
+    val epoch by e.store.epoch.collectAsState()
+    var excl by remember { mutableStateOf(s.excluded) }
     val scope = rememberCoroutineScope()
     fun upd(f: (Settings) -> Settings) = e.store.update(f)
 
@@ -111,7 +115,7 @@ fun SettingsScreen(pad: PaddingValues) {
         }
 
         item {
-            Section("Source des données", "Appliqué au prochain démarrage du scan") {
+            Section("Source des données", "Un changement redémarre le scan automatiquement") {
                 ToggleRow(
                     "Marché réel (flux public)",
                     "Signaux calculés sur les vrais cours Binance, ordres envoyés à la testnet",
@@ -122,6 +126,7 @@ fun SettingsScreen(pad: PaddingValues) {
 
         item {
             Section("Stratégie EMA7 / EMA25", "Écart = (EMA7 − EMA25) / EMA25, en pourcentage") {
+              key(epoch) {
                 Text("Intervalle des bougies (15 min, 30 min ou 1 h)", color = Pal.Muted, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TIMEFRAMES.forEach { tf ->
@@ -142,16 +147,25 @@ fun SettingsScreen(pad: PaddingValues) {
                     { NumField("Écart d'entrée ≥", s.entryGapPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(entryGapPct = v) } } },
                     { NumField("Repli de sortie", s.exitDropPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(exitDropPct = v) } } },
                 )
+                Text(
+                    "Les seuils sont mémorisés pour chaque intervalle. Changer d'intervalle charge ceux de l'intervalle choisi (valeurs optimisées la première fois).",
+                    color = Pal.Muted, fontSize = 12.sp
+                )
+                OutlinedButton(onClick = { e.store.resetProfile() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Rétablir les seuils optimisés pour ${s.timeframe}")
+                }
                 ToggleRow(
                     "Signaux à la clôture de bougie",
                     "Plus fiable. Désactivé : réaction à chaque tick, plus rapide mais plus bruyant",
                     s.signalOnClose
                 ) { v -> upd { it.copy(signalOnClose = v) } }
+              }
             }
         }
 
         item {
             Section("Risque", "Chaque position est ouverte au marché") {
+              key(epoch) {
                 PairRow(
                     { NumField("Montant par trade", s.quoteAmount, "USDT", Modifier.weight(1f)) { v -> upd { it.copy(quoteAmount = v) } } },
                     { NumField("Positions max", s.maxPositions.toDouble(), "", Modifier.weight(1f), int = true) { v -> upd { it.copy(maxPositions = v.toInt().coerceAtLeast(1)) } } },
@@ -161,12 +175,27 @@ fun SettingsScreen(pad: PaddingValues) {
                     { NumField("Pause par jeton", s.cooldownMin.toDouble(), "min", Modifier.weight(1f), int = true) { v -> upd { it.copy(cooldownMin = v.toInt().coerceAtLeast(0)) } } },
                 )
                 NumField("Volume minimum sur 24 h", s.minVolume24h, "USDT", Modifier.fillMaxWidth()) { v -> upd { it.copy(minVolume24h = v) } }
+              }
+            }
+        }
+
+        item {
+            Section("Filtre des jetons", "Les stablecoins sont toujours exclus automatiquement") {
+                PairRow(
+                    { NumField("Prix min", s.minPrice, "USDT", Modifier.weight(1f)) { v -> upd { it.copy(minPrice = v.coerceAtLeast(0.0)) } } },
+                    { NumField("Prix max", s.maxPrice, "USDT", Modifier.weight(1f)) { v -> upd { it.copy(maxPrice = v.coerceAtLeast(0.0)) } } },
+                )
+                Text("0 = pas de limite. Exemple : 0,01 à 5 pour viser les petits prix.", color = Pal.Muted, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = excl, onValueChange = { excl = it; upd { s -> s.copy(excluded = it) } },
+                    label = { Text("Jetons exclus (ex. SHIB, PEPE)") }, modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
         item {
             Text(
-                "Intervalle, source et volume minimum sont pris en compte au redémarrage du scan. Les seuils et le risque s'appliquent immédiatement.",
+                "L'intervalle et la source redémarrent le scan automatiquement. Le volume minimum s'applique au prochain démarrage. Seuils, risque et filtre de prix s'appliquent immédiatement.",
                 color = Pal.Muted, fontSize = 12.sp
             )
         }

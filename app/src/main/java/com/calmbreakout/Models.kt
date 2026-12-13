@@ -28,6 +28,35 @@ data class Settings(
     val maxPositions: Int = 3,
     val cooldownMin: Int = 60,
     val minVolume24h: Double = 200_000.0,
+    val minPrice: Double = 0.0,      // 0 = pas de limite
+    val maxPrice: Double = 0.0,      // 0 = pas de limite
+    val excluded: String = "",       // jetons exclus à la main, séparés par des virgules
+)
+
+/** Seuils mémorisés séparément pour chaque intervalle de bougies. */
+data class Profile(
+    val calmGapPct: Double,
+    val calmBars: Int,
+    val entryGapPct: Double,
+    val exitDropPct: Double,
+    val stopLossPct: Double,
+    val cooldownMin: Int,
+)
+
+object Profiles {
+    /** Valeurs de départ optimisées : l'amplitude d'une bougie croît ~ racine du temps (×1,4 pour 30 m, ×2 pour 1 h). */
+    fun defaults(tf: String): Profile = when (tf) {
+        "30m" -> Profile(0.21, 8, 0.57, 0.28, 4.0, 120)
+        "1h" -> Profile(0.30, 6, 0.80, 0.40, 5.0, 240)
+        else -> Profile(0.15, 8, 0.40, 0.20, 3.0, 60)
+    }
+}
+
+fun Settings.profile() = Profile(calmGapPct, calmBars, entryGapPct, exitDropPct, stopLossPct, cooldownMin)
+
+fun Settings.withProfile(p: Profile) = copy(
+    calmGapPct = p.calmGapPct, calmBars = p.calmBars, entryGapPct = p.entryGapPct,
+    exitDropPct = p.exitDropPct, stopLossPct = p.stopLossPct, cooldownMin = p.cooldownMin
 )
 
 data class SymbolView(
@@ -102,6 +131,6 @@ data class SymbolRule(
     val minNotional: Double,
 )
 
-data class Ticker(val symbol: String, val price: Double, val quoteVolume: Double)
+data class Ticker(val symbol: String, val price: Double, val quoteVolume: Double, val high: Double, val low: Double)
 
 data class OrderResult(val grossQty: Double, val netQty: Double, val quote: Double)
