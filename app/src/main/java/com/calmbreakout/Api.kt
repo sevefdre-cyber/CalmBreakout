@@ -96,7 +96,7 @@ class Api(private val client: OkHttpClient) {
         val out = ArrayList<Candle>()
         for (i in 0 until arr.length()) {
             val k = arr.getJSONArray(i)
-            if (k.getLong(6) < now) out.add(Candle(symbol, k.getLong(0), k.getString(4).toDouble(), true))
+            if (k.getLong(6) < now) out.add(Candle(symbol, k.getLong(0), k.getString(4).toDouble(), true, k.getString(5).toDoubleOrNull() ?: 0.0))
         }
         return out
     }
@@ -117,7 +117,8 @@ class Api(private val client: OkHttpClient) {
                 page.add(
                     doubleArrayOf(
                         k.getLong(0).toDouble(), k.getString(1).toDouble(), k.getString(2).toDouble(),
-                        k.getString(3).toDouble(), k.getString(4).toDouble(), k.getLong(6).toDouble()
+                        k.getString(3).toDouble(), k.getString(4).toDouble(), k.getLong(6).toDouble(),
+                        k.getString(5).toDoubleOrNull() ?: 0.0
                     )
                 )
             }
@@ -132,6 +133,7 @@ class Api(private val client: OkHttpClient) {
             DoubleArray(closed.size) { closed[it][2] },
             DoubleArray(closed.size) { closed[it][3] },
             DoubleArray(closed.size) { closed[it][4] },
+            DoubleArray(closed.size) { closed[it][6] },
         )
     }
 

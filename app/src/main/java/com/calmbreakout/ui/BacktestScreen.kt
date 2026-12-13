@@ -19,6 +19,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.calmbreakout.BtResult
 import com.calmbreakout.BtTf
+import com.calmbreakout.TokenAnalysis
 import com.calmbreakout.Stats
 import com.calmbreakout.TIMEFRAMES
 import com.calmbreakout.TradingApp
@@ -49,6 +51,7 @@ fun BacktestScreen(pad: PaddingValues) {
     var tf by remember { mutableStateOf(s.timeframe) }
     var depth by remember { mutableIntStateOf(2000) }
     var nSym by remember { mutableIntStateOf(40) }
+    var token by remember { mutableStateOf("ALGO") }
     var applied by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
@@ -90,6 +93,29 @@ fun BacktestScreen(pad: PaddingValues) {
             }
         }
 
+        item {
+            AppCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Analyser un jeton", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        "Rejoue la stratégie sur un seul jeton avec les seuils actuels de $tf, pour voir quels trades elle aurait pris. " +
+                            "Avec 1 000 bougies en 1h, l'historique couvre environ 41 jours.",
+                        color = Pal.Muted, fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = token, onValueChange = { token = it.uppercase() },
+                        label = { Text("Jeton (ex. ALGO, INIT)") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = { bt.analyze(token, tf, depth) },
+                        enabled = !ui.running && token.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Analyser $token en $tf") }
+                }
+            }
+        }
+
         if (ui.running || ui.message.isNotEmpty()) {
             item {
                 AppCard {
@@ -107,6 +133,7 @@ fun BacktestScreen(pad: PaddingValues) {
             }
         }
         ui.error?.let { err -> item { Text(err, color = Pal.Red, fontSize = 14.sp) } }
+        ui.analysis?.let { an -> item(key = "analysis") { AnalysisCard(an) } }
         applied?.let { msg -> item { Text(msg, color = Pal.Mint, fontSize = 13.sp) } }
 
         TIMEFRAMES.filter { ui.results.containsKey(it) }.forEach { k ->
@@ -202,11 +229,52 @@ private fun ResultCard(r: BtTf, onApply: (com.calmbreakout.Profile) -> Unit) {
 @Composable
 private fun ParamsText(r: BtResult) {
     val p = r.params
-    Text(
-        "calme ≤ ${fmtNum(p.calmGapPct, 3)} % × ${p.calmBars} barres · entrée ≥ ${fmtNum(p.entryGapPct, 3)} % · " +
-            "repli ${fmtNum(p.exitDropPct, 3)} % · stop-loss ${if (p.stopLossPct > 0) fmtNum(p.stopLossPct, 2) + " %" else "off"}",
-        color = Pal.Muted, fontSize = 12.sp
-    )
+    Text(profileText(p), color = Pal.Muted, fontSize = 12.sp)
+}
+
+private fun profileText(p: com.calmbreakout.Profile): String {
+    fun opt(v: Double, unit: String, d: Int = 1) = if (v > 0) fmtNum(v, d) + unit else "off"
+    return "calme ≤ ${fmtNum(p.calmGapPct, 3)} % × ${p.calmBars} barres · entrée ≥ ${fmtNum(p.entryGapPct, 3)} % · " +
+        "repli ${fmtNum(p.exitDropPct, 3)} % · suivi du pic ${opt(p.trailPct, " %", 0)} · stop-loss ${opt(p.stopLossPct, " %", 2)} · " +
+        "break-even ${opt(p.breakEvenPct, " %")} · extension max ${opt(p.maxExtPct, " %")} · volume min ${opt(p.minVolRatio, "×")}"
+}
+
+@Composable
+private fun AnalysisCard(a: TokenAnalysis) {
+    AppCard {
+        Text("${a.symbol.removeSuffix("USDT")} /USDT · ${a.tf}", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("${a.bars} bougies (≈ ${fmtNum(a.days, 0)} jours)", color = Pal.Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
+        Text(profileText(a.params), color = Pal.Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "${a.calmPhases} phase(s) de calme · écart EMA maximal ${fmtNum(a.maxGapPct, 2)} % · " +
+                "achats bloqués : ${a.blockedExt} par l'extension, ${a.blockedVol} par le volume",
+            fontSize = 13.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        if (a.trades.isEmpty()) {
+            Text(
+                if (a.calmPhases == 0) "Aucune phase de calme détectée : élargissez « Écart de calme » ou réduisez le nombre de barres de calme."
+                else if (a.maxGapPct < a.params.entryGapPct) "L'écart n'a jamais atteint le seuil d'entrée : baissez « Écart d'entrée »."
+                else "Le calme et la cassure existent, mais les filtres (extension, volume) ou la pause ont bloqué l'achat.",
+                color = Pal.Waking, fontSize = 13.sp
+            )
+        } else {
+            Text("Résultat cumulé : ${fmtSigned(a.totalNetPct, 2)} % net sur ${a.trades.size} trade(s)", color = pnlColor(a.totalNetPct), fontWeight = FontWeight.SemiBold)
+            a.trades.forEach { t ->
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${fmtDate(t.entryT)} → ${fmtDate(t.exitT)}", fontSize = 13.sp)
+                    Text("${fmtSigned(t.netPct, 2)} %", color = pnlColor(t.netPct), fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    "${fmtPrice(t.entryP)} → ${fmtPrice(t.exitP)} · plus haut +${fmtNum(t.runUpPct, 1)} % · ${t.reason}",
+                    color = Pal.Muted, fontSize = 12.sp
+                )
+            }
+        }
+    }
 }
 
 @Composable

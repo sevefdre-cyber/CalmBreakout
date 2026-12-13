@@ -26,6 +26,10 @@ Onglet **Backtest** : télécharge l'historique (jusqu'à 3 000 bougies × 60 je
 que le scanner, puis cherche les meilleurs seuils (grille d'environ 1 500 combinaisons + affinage local) pour 15m, 30m et 1h.
 Les 70 % les plus anciens servent à choisir, les 30 % récents à valider. « Appliquer » enregistre les seuils pour l'intervalle.
 
+## Analyse d'un jeton
+Dans **Backtest > Analyser un jeton**, saisissez par exemple `ALGO` ou `INIT` : l'app rejoue la stratégie sur ce jeton et liste les
+trades, le potentiel (plus haut atteint) et les raisons d'un éventuel achat manqué.
+
 ## Stratégie
 - Écart = (EMA7 − EMA25) / EMA25 × 100.
 - Calme : |écart| ≤ seuil pendant N bougies. Le jeton est alors « armé ».

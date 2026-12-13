@@ -114,7 +114,10 @@ class MarketStream(
         val data = JSONObject(text).optJSONObject("data")
         val k = data?.optJSONObject("k")
         if (data == null || k == null) null
-        else Candle(data.getString("s"), k.getLong("t"), k.getString("c").toDouble(), k.getBoolean("x"))
+        else Candle(
+            data.getString("s"), k.getLong("t"), k.getString("c").toDouble(), k.getBoolean("x"),
+            k.optString("v", "0").toDoubleOrNull() ?: 0.0
+        )
     } catch (e: Exception) {
         null
     }

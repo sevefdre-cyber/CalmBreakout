@@ -147,6 +147,20 @@ fun SettingsScreen(pad: PaddingValues) {
                     { NumField("Écart d'entrée ≥", s.entryGapPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(entryGapPct = v) } } },
                     { NumField("Repli de sortie", s.exitDropPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(exitDropPct = v) } } },
                 )
+                PairRow(
+                    { NumField("Suivi du pic", s.trailPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(trailPct = v.coerceAtLeast(0.0)) } } },
+                    { NumField("Break-even dès", s.breakEvenPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(breakEvenPct = v.coerceAtLeast(0.0)) } } },
+                )
+                PairRow(
+                    { NumField("Extension max", s.maxExtPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(maxExtPct = v.coerceAtLeast(0.0)) } } },
+                    { NumField("Volume min", s.minVolRatio, "×", Modifier.weight(1f)) { v -> upd { it.copy(minVolRatio = v.coerceAtLeast(0.0)) } } },
+                )
+                Text(
+                    "Suivi du pic : la sortie attend que l'écart perde ce pourcentage de son maximum, ce qui laisse courir les grosses envolées. " +
+                        "Break-even : après ce gain, le stop remonte au prix d'entrée. Extension max : pas d'achat si le prix est déjà plus de X % au-dessus de l'EMA25. " +
+                        "Volume min : la bougie doit dépasser X fois la moyenne des 20 précédentes. 0 = désactivé.",
+                    color = Pal.Muted, fontSize = 12.sp
+                )
                 Text(
                     "Les seuils sont mémorisés pour chaque intervalle. Changer d'intervalle charge ceux de l'intervalle choisi (valeurs optimisées la première fois).",
                     color = Pal.Muted, fontSize = 12.sp

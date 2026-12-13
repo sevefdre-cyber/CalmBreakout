@@ -80,6 +80,10 @@ class SettingsStore(ctx: Context) {
             exitDropPct = dbl("p.$tf.exitDropPct", d.exitDropPct),
             stopLossPct = dbl("p.$tf.stopLossPct", d.stopLossPct),
             cooldownMin = plain.getInt("p.$tf.cooldownMin", d.cooldownMin),
+            trailPct = dbl("p.$tf.trailPct", d.trailPct),
+            breakEvenPct = dbl("p.$tf.breakEvenPct", d.breakEvenPct),
+            maxExtPct = dbl("p.$tf.maxExtPct", d.maxExtPct),
+            minVolRatio = dbl("p.$tf.minVolRatio", d.minVolRatio),
         )
     }
 
@@ -91,6 +95,10 @@ class SettingsStore(ctx: Context) {
             .putString("p.$tf.exitDropPct", p.exitDropPct.toString())
             .putString("p.$tf.stopLossPct", p.stopLossPct.toString())
             .putInt("p.$tf.cooldownMin", p.cooldownMin)
+            .putString("p.$tf.trailPct", p.trailPct.toString())
+            .putString("p.$tf.breakEvenPct", p.breakEvenPct.toString())
+            .putString("p.$tf.maxExtPct", p.maxExtPct.toString())
+            .putString("p.$tf.minVolRatio", p.minVolRatio.toString())
             .apply() // écriture en arrière-plan
     }
 
@@ -106,7 +114,10 @@ class SettingsStore(ctx: Context) {
                 dbl("calmGapPct", d.calmGapPct), plain.getInt("calmBars", d.calmBars),
                 dbl("entryGapPct", d.entryGapPct), dbl("exitDropPct", d.exitDropPct),
                 dbl("stopLossPct", d.stopLossPct), plain.getInt("cooldownMin", d.cooldownMin)
-            )
+            ).let { old ->
+                val dd = Profiles.defaults(tf)
+                old.copy(trailPct = dd.trailPct, breakEvenPct = dd.breakEvenPct, maxExtPct = dd.maxExtPct, minVolRatio = dd.minVolRatio)
+            }
         } else Profiles.defaults(tf)
 
         val storedKey = secure.getString("apiKey", null)

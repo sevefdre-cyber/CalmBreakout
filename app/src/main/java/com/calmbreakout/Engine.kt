@@ -83,11 +83,23 @@ class SymState(val symbol: String) {
     var bars = 0
     var lastOpenTime = 0L
     var lastTrade = 0L
+    var extClosed = 0.0   // % du prix au-dessus de l'EMA25 à la dernière clôture
+    var volRatio = 0.0    // volume de la dernière bougie / moyenne des 20 précédentes
+    private val vols = DoubleArray(20)
+    private var volN = 0
+    private var volPos = 0
+    private var volSum = 0.0
 
-    fun closeBar(close: Double, s: Settings) {
+    fun closeBar(close: Double, vol: Double, s: Settings) {
         ema7 = if (ema7.isNaN()) close else close * K7 + ema7 * (1 - K7)
         ema25 = if (ema25.isNaN()) close else close * K25 + ema25 * (1 - K25)
         bars++
+        extClosed = (close / ema25 - 1.0) * 100.0
+        volRatio = if (volN > 0 && volSum > 0) vol / (volSum / volN) else 0.0
+        if (volN == vols.size) volSum -= vols[volPos] else volN++
+        vols[volPos] = vol
+        volSum += vol
+        volPos = (volPos + 1) % vols.size
         prevGap = gap
         gap = (ema7 - ema25) / ema25 * 100.0
         if (abs(gap) <= s.calmGapPct) {
@@ -321,7 +333,7 @@ class Engine(private val app: Context) {
                         val ks = api.closedKlines(rest, sym, s.timeframe, 150)
                         val st = states[sym]
                         if (st != null) for (k in ks) {
-                            st.closeBar(k.close, s)
+                            st.closeBar(k.close, k.vol, s)
                             st.lastOpenTime = k.openTime
                             st.price = k.close
                         }
@@ -343,7 +355,7 @@ class Engine(private val app: Context) {
         if (c.closed) {
             if (c.openTime <= st.lastOpenTime) return
             st.lastOpenTime = c.openTime
-            st.closeBar(c.close, s)
+            st.closeBar(c.close, c.vol, s)
         }
         st.updateLive(c.close)
         manage(st, c.closed, s)
@@ -361,13 +373,23 @@ class Engine(private val app: Context) {
         if (pos != null) {
             if (sym in selling || (retryAt[sym] ?: 0L) > now) return
             var p = pos
-            if (evalNow && g > p.peakGap) {
-                p = p.copy(peakGap = g)
+            val ref = if (p.peakPrice > 0) p.peakPrice else p.entryPrice
+            val beActive = s.breakEvenPct > 0 && ref >= p.entryPrice * (1 + s.breakEvenPct / 100.0)
+            val newGapPeak = evalNow && g > p.peakGap
+            if (st.price > ref || newGapPeak) {
+                p = p.copy(peakGap = if (newGapPeak) g else p.peakGap, peakPrice = maxOf(ref, st.price))
                 open[sym] = p
             }
+            val stopLevel = when {
+                beActive -> p.entryPrice * 1.001
+                s.stopLossPct > 0 -> p.entryPrice * (1 - s.stopLossPct / 100.0)
+                else -> 0.0
+            }
+            // Le repli toléré grandit avec le pic : on laisse courir les grosses envolées.
+            val drop = maxOf(s.exitDropPct, p.peakGap * s.trailPct / 100.0)
             val reason: String? = when {
-                s.stopLossPct > 0 && st.price <= p.entryPrice * (1 - s.stopLossPct / 100.0) -> "Stop-loss"
-                evalNow && g < p.peakGap && (g <= 0.0 || g <= p.peakGap - s.exitDropPct) -> "Écart EMA décroissant"
+                stopLevel > 0 && st.price <= stopLevel -> if (beActive) "Break-even" else "Stop-loss"
+                evalNow && g < p.peakGap && (g <= 0.0 || g <= p.peakGap - drop) -> "Écart EMA décroissant"
                 else -> null
             }
             if (reason != null) closePosition(p, reason)
@@ -376,6 +398,10 @@ class Engine(private val app: Context) {
 
         if (!evalNow || !s.autoTrade) return
         if (!st.armed || g < s.entryGapPct || g <= prev) return
+        // Filtres anti-poursuite et confirmation par le volume
+        val ext = if (s.signalOnClose) st.extClosed else (st.price / st.ema25 - 1.0) * 100.0
+        if (s.maxExtPct > 0 && ext > s.maxExtPct) return
+        if (s.minVolRatio > 0 && st.volRatio < s.minVolRatio) return
         if (sym in buying || open.size + buying.size >= s.maxPositions) return
         if (now - st.lastTrade < s.cooldownMin * 60_000L) return
         if (st.volume24h < s.minVolume24h || st.bars < 30 || !passes(st, s)) return
@@ -403,7 +429,7 @@ class Engine(private val app: Context) {
             try {
                 val r = api.marketBuy(s, sym, rule.base, s.quoteAmount)
                 val entry = r.quote / r.grossQty
-                open[sym] = Position(sym, r.netQty, entry, r.quote, System.currentTimeMillis(), gap)
+                open[sym] = Position(sym, r.netQty, entry, r.quote, System.currentTimeMillis(), gap, entry)
                 files.savePositions(open.values)
                 st.armed = false
                 publishPositions()
