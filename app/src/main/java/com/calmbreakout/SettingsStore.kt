@@ -34,15 +34,21 @@ class SettingsStore(ctx: Context) {
 
     private fun load(): Settings {
         val d = Settings()
+        // Anciens intervalles (1m, 3m, 5m) supprimés : on repart des seuils par défaut.
+        val legacy = plain.getString("timeframe", null)?.let { it !in TIMEFRAMES } ?: false
+        fun dbl(k: String, def: Double) = if (legacy) def else this.dbl(k, def)
+        val storedKey = secure.getString("apiKey", null)
+        val storedSecret = secure.getString("apiSecret", null)
         return Settings(
-            apiKey = secure.getString("apiKey", "") ?: "",
-            apiSecret = secure.getString("apiSecret", "") ?: "",
+            // Valeur saisie dans l'app > valeur injectée au build (.env / secrets) > vide
+            apiKey = if (storedKey.isNullOrBlank()) BuildConfig.BINANCE_API_KEY else storedKey,
+            apiSecret = if (storedSecret.isNullOrBlank()) BuildConfig.BINANCE_API_SECRET else storedSecret,
             realMarketData = plain.getBoolean("realMarketData", d.realMarketData),
             autoTrade = plain.getBoolean("autoTrade", d.autoTrade),
-            timeframe = plain.getString("timeframe", d.timeframe) ?: d.timeframe,
+            timeframe = if (legacy) d.timeframe else (plain.getString("timeframe", d.timeframe) ?: d.timeframe),
             signalOnClose = plain.getBoolean("signalOnClose", d.signalOnClose),
             calmGapPct = dbl("calmGapPct", d.calmGapPct),
-            calmBars = plain.getInt("calmBars", d.calmBars),
+            calmBars = if (legacy) d.calmBars else plain.getInt("calmBars", d.calmBars),
             entryGapPct = dbl("entryGapPct", d.entryGapPct),
             exitDropPct = dbl("exitDropPct", d.exitDropPct),
             stopLossPct = dbl("stopLossPct", d.stopLossPct),

@@ -28,6 +28,11 @@ jobs:
           gradle-version: 8.10.2
 
       - name: Build debug APK
+        # Les secrets ne sont injectés que si le dépôt est PRIVÉ : sur un dépôt public,
+        # l'APK (artifact) est téléchargeable par tout compte GitHub.
+        env:
+          BINANCE_API_KEY: ${{ github.event.repository.private && secrets.BINANCE_API_KEY || '' }}
+          BINANCE_API_SECRET: ${{ github.event.repository.private && secrets.BINANCE_API_SECRET || '' }}
         run: gradle assembleDebug --stacktrace
 
       - name: Upload APK artifact

@@ -10,21 +10,23 @@ enum class Phase(val label: String) {
     BREAKOUT("Cassure")
 }
 
+val TIMEFRAMES = listOf("15m", "30m", "1h")
+
 data class Settings(
     val apiKey: String = "",
     val apiSecret: String = "",
     val realMarketData: Boolean = true,
     val autoTrade: Boolean = true,
-    val timeframe: String = "1m",
+    val timeframe: String = "15m",
     val signalOnClose: Boolean = true,
-    val calmGapPct: Double = 0.05,
-    val calmBars: Int = 10,
-    val entryGapPct: Double = 0.15,
-    val exitDropPct: Double = 0.08,
-    val stopLossPct: Double = 2.0,
+    val calmGapPct: Double = 0.15,
+    val calmBars: Int = 8,
+    val entryGapPct: Double = 0.40,
+    val exitDropPct: Double = 0.20,
+    val stopLossPct: Double = 3.0,
     val quoteAmount: Double = 20.0,
     val maxPositions: Int = 3,
-    val cooldownMin: Int = 30,
+    val cooldownMin: Int = 60,
     val minVolume24h: Double = 200_000.0,
 )
 

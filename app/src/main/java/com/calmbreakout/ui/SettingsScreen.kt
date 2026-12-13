@@ -42,7 +42,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.calmbreakout.BuildConfig
 import com.calmbreakout.Settings
+import com.calmbreakout.TIMEFRAMES
 import com.calmbreakout.TradingApp
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -70,13 +72,19 @@ fun SettingsScreen(pad: PaddingValues) {
         item { ScreenTitle("Réglages", "Les clés sont chiffrées sur l'appareil") }
 
         item {
-            Section("API testnet Binance", "Clés créées sur testnet.binance.vision") {
+            Section("API testnet Binance", "Clés HMAC_SHA256 créées sur testnet.binance.vision") {
+                if (BuildConfig.BINANCE_API_KEY.isNotBlank()) {
+                    Text(
+                        "Clés fournies au build (.env). Un champ saisi ici les remplace ; vide, elles redeviennent actives.",
+                        color = Pal.Waking, fontSize = 12.sp
+                    )
+                }
                 OutlinedTextField(
-                    value = key, onValueChange = { key = it; upd { s -> s.copy(apiKey = it.trim()) } },
+                    value = key, onValueChange = { v -> val c = v.filter { ch -> !ch.isWhitespace() }; key = c; upd { s -> s.copy(apiKey = c) } },
                     label = { Text("Clé API") }, singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
-                    value = secret, onValueChange = { secret = it; upd { s -> s.copy(apiSecret = it.trim()) } },
+                    value = secret, onValueChange = { v -> val c = v.filter { ch -> !ch.isWhitespace() }; secret = c; upd { s -> s.copy(apiSecret = c) } },
                     label = { Text("Clé secrète") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -114,9 +122,9 @@ fun SettingsScreen(pad: PaddingValues) {
 
         item {
             Section("Stratégie EMA7 / EMA25", "Écart = (EMA7 − EMA25) / EMA25, en pourcentage") {
-                Text("Intervalle des bougies", color = Pal.Muted, fontSize = 13.sp)
+                Text("Intervalle des bougies (15 min, 30 min ou 1 h)", color = Pal.Muted, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("1m", "3m", "5m", "15m").forEach { tf ->
+                    TIMEFRAMES.forEach { tf ->
                         FilterChip(
                             selected = s.timeframe == tf, onClick = { upd { it.copy(timeframe = tf) } },
                             label = { Text(tf) },

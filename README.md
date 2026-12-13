@@ -13,6 +13,14 @@ Scanner de jetons spot Binance (hors stablecoins) qui repère les phases de calm
 2. Réglages > saisissez les clés > *Tester la connexion*.
 3. Scan > *Démarrer le scan*. Acceptez les notifications et l'exemption de batterie.
 
+## Sécurité des clés API
+- Les clés saisies dans **Réglages** sont chiffrées sur l'appareil (Android Keystore).
+- Option `.env` (build local) : copiez `.env.example` en `.env` et remplissez-le. Le fichier est ignoré par git.
+- Option GitHub Secrets : ajoutez `BINANCE_API_KEY` et `BINANCE_API_SECRET` dans Settings > Secrets > Actions.
+  Ils ne sont injectés que si le dépôt est **privé**.
+- Une valeur injectée au build est contenue dans l'APK : réservez-la aux clés **testnet** (fonds fictifs).
+  Ne mettez jamais de clés Binance réelles dans `.env`.
+
 ## Stratégie
 - Écart = (EMA7 − EMA25) / EMA25 × 100.
 - Calme : |écart| ≤ seuil pendant N bougies. Le jeton est alors « armé ».

@@ -28,8 +28,12 @@ class Api(private val client: OkHttpClient) {
         client.newCall(req).execute().use { r ->
             val body = r.body?.string().orEmpty()
             if (!r.isSuccessful) {
-                val msg = runCatching { JSONObject(body).optString("msg") }.getOrNull().orEmpty()
-                throw IOException(if (msg.isNotBlank()) msg else "HTTP ${r.code}")
+                val j = runCatching { JSONObject(body) }.getOrNull()
+                val msg = j?.optString("msg").orEmpty()
+                val code = j?.optInt("code", 0) ?: 0
+                throw IOException(
+                    if (msg.isNotBlank()) (if (code != 0) "[$code] $msg" else msg) else "HTTP ${r.code}"
+                )
             }
             body
         }

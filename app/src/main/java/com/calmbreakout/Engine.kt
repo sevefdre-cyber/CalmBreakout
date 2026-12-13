@@ -181,13 +181,32 @@ class Engine(private val app: Context) {
         scope.launch { loadBalance() }
     }
 
-    suspend fun testConnection(): String = try {
-        api.syncTime()
-        val b = api.usdtBalance(store.flow.value)
-        balance.value = b
-        "Connexion réussie · solde ${f(b, 2)} USDT"
-    } catch (e: Exception) {
-        "Échec : ${e.message}"
+    suspend fun testConnection(): String {
+        val s = store.flow.value
+        val k = s.apiKey
+        val sec = s.apiSecret
+        if (k.isBlank() || sec.isBlank()) return "Échec : clé API ou clé secrète vide."
+        if (sec.contains("BEGIN") || sec.contains("PRIVATE")) {
+            return "Échec : une clé privée Ed25519 a été détectée. L'app utilise des clés HMAC_SHA256 : " +
+                "sur testnet.binance.vision, choisissez « Generate HMAC_SHA256 Key »."
+        }
+        if (k == sec) return "Échec : la clé API et la clé secrète sont identiques."
+        return try {
+            api.syncTime()
+            val b = api.usdtBalance(s)
+            balance.value = b
+            "Connexion réussie · solde ${f(b, 2)} USDT"
+        } catch (e: Exception) {
+            val m = e.message ?: "erreur inconnue"
+            if (m.contains("-2015") || m.contains("Invalid API-key", ignoreCase = true)) {
+                "Échec : clé refusée par testnet.binance.vision ($m).\n" +
+                    "Vérifiez : 1) clés créées sur testnet.binance.vision (pas binance.com, ni Demo Trading, ni Futures Testnet) ; " +
+                    "2) type HMAC_SHA256, pas Ed25519 ; 3) clé et secret non inversés, sans espace ni retour à la ligne. " +
+                    "Longueurs actuelles : ${k.length} / ${sec.length} (attendu : 64 / 64)."
+            } else {
+                "Échec : $m"
+            }
+        }
     }
 
     fun csv(): String = files.toCsv(journal.value)
