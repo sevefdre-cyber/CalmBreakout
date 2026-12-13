@@ -17,7 +17,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
+      # Le SDK Android est déjà installé sur le runner (ANDROID_HOME).
+      # On accepte seulement les licences, sans action tierce.
+      - name: Accept Android licenses
+        continue-on-error: true
+        run: yes | "$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)" --licenses > /dev/null || true
 
       - uses: gradle/actions/setup-gradle@v4
         with:
