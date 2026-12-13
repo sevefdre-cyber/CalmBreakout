@@ -101,6 +101,40 @@ class Api(private val client: OkHttpClient) {
         return out
     }
 
+    /** Historique OHLC (bougies clôturées), récupéré par pages de 1000 en remontant le temps. */
+    suspend fun history(rest: String, symbol: String, interval: String, total: Int): RawBars {
+        val all = ArrayList<DoubleArray>() // [openTime, open, high, low, close, closeTime]
+        var end: Long? = null
+        val now = System.currentTimeMillis()
+        while (all.size < total) {
+            val need = minOf(1000, total - all.size)
+            val url = "$rest/api/v3/klines?symbol=$symbol&interval=$interval&limit=$need" + (end?.let { "&endTime=$it" } ?: "")
+            val arr = JSONArray(get(url))
+            if (arr.length() == 0) break
+            val page = ArrayList<DoubleArray>(arr.length())
+            for (i in 0 until arr.length()) {
+                val k = arr.getJSONArray(i)
+                page.add(
+                    doubleArrayOf(
+                        k.getLong(0).toDouble(), k.getString(1).toDouble(), k.getString(2).toDouble(),
+                        k.getString(3).toDouble(), k.getString(4).toDouble(), k.getLong(6).toDouble()
+                    )
+                )
+            }
+            all.addAll(0, page)
+            end = page.first()[0].toLong() - 1
+            if (arr.length() < need) break
+        }
+        val closed = all.filter { it[5] < now }
+        return RawBars(
+            LongArray(closed.size) { closed[it][0].toLong() },
+            DoubleArray(closed.size) { closed[it][1] },
+            DoubleArray(closed.size) { closed[it][2] },
+            DoubleArray(closed.size) { closed[it][3] },
+            DoubleArray(closed.size) { closed[it][4] },
+        )
+    }
+
     private fun hmac(data: String, secret: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))

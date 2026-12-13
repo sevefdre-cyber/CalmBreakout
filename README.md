@@ -21,6 +21,11 @@ Scanner de jetons spot Binance (hors stablecoins) qui repère les phases de calm
 - Une valeur injectée au build est contenue dans l'APK : réservez-la aux clés **testnet** (fonds fictifs).
   Ne mettez jamais de clés Binance réelles dans `.env`.
 
+## Backtest et optimisation
+Onglet **Backtest** : télécharge l'historique (jusqu'à 3 000 bougies × 60 jetons), rejoue la stratégie avec les mêmes règles
+que le scanner, puis cherche les meilleurs seuils (grille d'environ 1 500 combinaisons + affinage local) pour 15m, 30m et 1h.
+Les 70 % les plus anciens servent à choisir, les 30 % récents à valider. « Appliquer » enregistre les seuils pour l'intervalle.
+
 ## Stratégie
 - Écart = (EMA7 − EMA25) / EMA25 × 100.
 - Calme : |écart| ≤ seuil pendant N bougies. Le jeton est alors « armé ».

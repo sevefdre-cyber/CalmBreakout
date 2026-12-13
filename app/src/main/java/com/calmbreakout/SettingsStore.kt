@@ -41,6 +41,23 @@ class SettingsStore(ctx: Context) {
         save(n)
     }
 
+    /** Seuils actuellement mémorisés pour un intervalle (valeurs optimisées par défaut si jamais réglés). */
+    fun profileFor(tf: String): Profile =
+        if (tf == _flow.value.timeframe) _flow.value.profile() else (readProfile(tf) ?: Profiles.defaults(tf))
+
+    /** Enregistre des seuils pour un intervalle ; s'appliquent tout de suite si c'est l'intervalle actif. */
+    @Synchronized
+    fun setProfile(tf: String, p: Profile) {
+        if (tf == _flow.value.timeframe) {
+            val n = _flow.value.withProfile(p)
+            _flow.value = n
+            save(n)
+            epoch.value = epoch.value + 1
+        } else {
+            saveProfile(tf, p)
+        }
+    }
+
     /** Remet les seuils de l'intervalle courant à leurs valeurs optimisées par défaut. */
     @Synchronized
     fun resetProfile() {

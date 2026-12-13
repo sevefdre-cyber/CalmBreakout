@@ -135,6 +135,7 @@ class Engine(private val app: Context) {
         .build()
     private val wsClient = client.newBuilder().readTimeout(0, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build()
     private val api = Api(client)
+    val backtester = Backtester(api, store)
 
     // Toute la logique d'état tourne sur un seul thread : pas de verrous nécessaires.
     private val loop = Dispatchers.Default.limitedParallelism(1)

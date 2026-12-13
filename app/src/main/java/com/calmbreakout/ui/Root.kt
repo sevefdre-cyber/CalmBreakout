@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -31,6 +32,7 @@ fun RootScreen() {
     val tabs = listOf(
         Tab("Scan", Icons.Rounded.Search),
         Tab("Trade", Icons.Rounded.AccountBalanceWallet),
+        Tab("Backtest", Icons.Rounded.Tune),
         Tab("Journal", Icons.Rounded.History),
         Tab("Réglages", Icons.Rounded.Settings),
     )
@@ -66,7 +68,8 @@ fun RootScreen() {
             when (t) {
                 0 -> ScanScreen(pad)
                 1 -> TradeScreen(pad)
-                2 -> JournalScreen(pad)
+                2 -> BacktestScreen(pad)
+                3 -> JournalScreen(pad)
                 else -> SettingsScreen(pad)
             }
         }

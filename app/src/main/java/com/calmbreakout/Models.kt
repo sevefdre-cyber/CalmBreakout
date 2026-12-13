@@ -133,4 +133,6 @@ data class SymbolRule(
 
 data class Ticker(val symbol: String, val price: Double, val quoteVolume: Double, val high: Double, val low: Double)
 
+class RawBars(val t: LongArray, val o: DoubleArray, val h: DoubleArray, val l: DoubleArray, val c: DoubleArray)
+
 data class OrderResult(val grossQty: Double, val netQty: Double, val quote: Double)
