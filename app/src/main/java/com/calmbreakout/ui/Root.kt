@@ -9,7 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings as SettingsIcon
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -32,7 +32,7 @@ fun RootScreen() {
         Tab("Scan", Icons.Rounded.Search),
         Tab("Trade", Icons.Rounded.AccountBalanceWallet),
         Tab("Journal", Icons.Rounded.History),
-        Tab("Réglages", SettingsIcon),
+        Tab("Réglages", Icons.Rounded.Settings),
     )
     var tab by rememberSaveable { mutableIntStateOf(0) }
 

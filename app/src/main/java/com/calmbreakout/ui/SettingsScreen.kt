@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -175,7 +176,7 @@ private fun Section(title: String, subtitle: String, content: @Composable () -> 
 }
 
 @Composable
-private fun PairRow(a: @Composable () -> Unit, b: @Composable () -> Unit) {
+private fun PairRow(a: @Composable RowScope.() -> Unit, b: @Composable RowScope.() -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         a()
         b()
