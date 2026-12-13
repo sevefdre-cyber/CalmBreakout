@@ -1,0 +1,435 @@
+package com.calmbreakout
+
+import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.limitedParallelism
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.OkHttpClient
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+private const val K7 = 2.0 / 8.0
+private const val K25 = 2.0 / 26.0
+private const val ARM_BARS = 8
+
+fun f(x: Double, d: Int = 4): String = String.format(Locale.US, "%.${d}f", x)
+
+/** Filtre les stablecoins, monnaies fiat et jetons à effet de levier. */
+object Universe {
+    private val stable = setOf(
+        "USDT", "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "USDD", "PYUSD", "EURI", "AEUR",
+        "UST", "XUSD", "BFUSD", "RLUSD", "SUSD", "GUSD", "LUSD", "FRAX", "IDRT", "BIDR", "VAI",
+        "BKRW", "EUR", "GBP", "AUD", "TRY", "BRL", "RUB", "UAH", "PLN", "RON", "CZK", "ARS",
+        "JPY", "MXN", "COP", "ZAR", "NGN"
+    )
+    private val majors = setOf(
+        "BTC", "ETH", "BNB", "XRP", "LINK", "ADA", "DOT", "LTC", "EOS", "TRX", "XLM", "SXP",
+        "BCH", "XTZ", "FIL", "AAVE", "SUSHI", "1INCH", "UNI", "DOGE", "AVAX", "MATIC", "SOL"
+    )
+
+    fun eligible(base: String): Boolean {
+        if (base in stable) return false
+        if (base.startsWith("USD") || base.endsWith("USD")) return false
+        if (base.endsWith("DOWN") || base.endsWith("BULL") || base.endsWith("BEAR")) return false
+        if (base.endsWith("UP") && base.removeSuffix("UP") in majors) return false
+        return true
+    }
+}
+
+class SymState(val symbol: String) {
+    var ema7 = Double.NaN
+    var ema25 = Double.NaN
+    var gap = 0.0        // écart % à la dernière clôture
+    var prevGap = 0.0    // écart % à la clôture précédente
+    var liveGap = 0.0    // écart % avec le prix courant
+    var price = 0.0
+    var volume24h = 0.0
+    var calm = 0
+    var armed = false
+    var sinceCalm = 0
+    var bars = 0
+    var lastOpenTime = 0L
+    var lastTrade = 0L
+
+    fun closeBar(close: Double, s: Settings) {
+        ema7 = if (ema7.isNaN()) close else close * K7 + ema7 * (1 - K7)
+        ema25 = if (ema25.isNaN()) close else close * K25 + ema25 * (1 - K25)
+        bars++
+        prevGap = gap
+        gap = (ema7 - ema25) / ema25 * 100.0
+        if (abs(gap) <= s.calmGapPct) {
+            calm++
+            sinceCalm = 0
+            if (calm >= s.calmBars) armed = true
+        } else {
+            calm = 0
+            if (armed) {
+                sinceCalm++
+                if (sinceCalm > ARM_BARS || gap < -s.calmGapPct) armed = false
+            }
+        }
+        liveGap = gap
+    }
+
+    fun updateLive(p: Double) {
+        if (ema25.isNaN()) return
+        val e7 = p * K7 + ema7 * (1 - K7)
+        val e25 = p * K25 + ema25 * (1 - K25)
+        liveGap = (e7 - e25) / e25 * 100.0
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class Engine(private val app: Context) {
+
+    // ---- État observable par l'UI
+    val running = MutableStateFlow(false)
+    val status = MutableStateFlow("Arrêté")
+    val conn = MutableStateFlow(0 to 0)
+    val symbols = MutableStateFlow<List<SymbolView>>(emptyList())
+    val positions = MutableStateFlow<List<PositionView>>(emptyList())
+    val journal = MutableStateFlow<List<TradeRecord>>(emptyList())
+    val logs = MutableStateFlow<List<LogEntry>>(emptyList())
+    val balance = MutableStateFlow<Double?>(null)
+    val batteryIgnored = MutableStateFlow(true)
+
+    val store = SettingsStore(app)
+    private val files = Files(app)
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+    private val wsClient = client.newBuilder().readTimeout(0, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build()
+    private val api = Api(client)
+
+    // Toute la logique d'état tourne sur un seul thread : pas de verrous nécessaires.
+    private val loop = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + loop)
+    private val candles = Channel<Candle>(Channel.UNLIMITED)
+    private val stream = MarketStream(wsClient, scope, { candles.trySend(it) }, { c, t -> conn.value = c to t })
+
+    private val states = HashMap<String, SymState>()
+    private var rules: Map<String, SymbolRule> = emptyMap()
+    private val open = LinkedHashMap<String, Position>()
+    private val buying = HashSet<String>()
+    private val selling = HashSet<String>()
+    private val retryAt = HashMap<String, Long>()
+    private var keyWarned = false
+    private var job: Job? = null
+
+    init {
+        files.loadPositions().forEach { open[it.symbol] = it }
+        journal.value = files.loadTrades().reversed()
+        publishPositions()
+    }
+
+    // ---- Contrôle
+    fun start() {
+        if (job?.isActive == true) return
+        running.value = true
+        job = scope.launch {
+            try {
+                runEngine()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("Erreur : ${e.message}")
+                status.value = "Erreur : ${e.message}"
+                stream.stop()
+                running.value = false
+            }
+        }
+    }
+
+    fun stop() {
+        job?.cancel()
+        job = null
+        stream.stop()
+        running.value = false
+        status.value = "Arrêté"
+        conn.value = 0 to 0
+        symbols.value = emptyList()
+    }
+
+    fun manualClose(symbol: String) {
+        scope.launch {
+            val p = open[symbol] ?: return@launch
+            retryAt.remove(symbol)
+            closePosition(p, "Manuel")
+        }
+    }
+
+    fun refreshBalance() {
+        scope.launch { loadBalance() }
+    }
+
+    suspend fun testConnection(): String = try {
+        api.syncTime()
+        val b = api.usdtBalance(store.flow.value)
+        balance.value = b
+        "Connexion réussie · solde ${f(b, 2)} USDT"
+    } catch (e: Exception) {
+        "Échec : ${e.message}"
+    }
+
+    fun csv(): String = files.toCsv(journal.value)
+
+    fun clearJournal() {
+        files.clearTrades()
+        journal.value = emptyList()
+    }
+
+    // ---- Cycle principal
+    private suspend fun runEngine() {
+        val s = store.flow.value
+        states.clear()
+        while (candles.tryReceive().isSuccess) { /* vider */ }
+
+        status.value = "Synchronisation de la testnet…"
+        api.syncTime()
+        rules = api.testnetRules()
+        log("Testnet : ${rules.size} paires USDT négociables")
+
+        val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
+        status.value = "Chargement des marchés…"
+        val universe = api.tickers(rest).filter { t ->
+            val r = rules[t.symbol]
+            r != null && Universe.eligible(r.base) && t.quoteVolume >= s.minVolume24h
+        }
+        if (universe.isEmpty()) {
+            status.value = "Aucun jeton éligible : baissez le volume minimum"
+            running.value = false
+            return
+        }
+        universe.forEach { t ->
+            states[t.symbol] = SymState(t.symbol).also { it.price = t.price; it.volume24h = t.quoteVolume }
+        }
+        log("${states.size} jetons à surveiller (${if (s.realMarketData) "marché réel" else "testnet"}, ${s.timeframe})")
+
+        seed(universe.map { it.symbol }, s, rest)
+
+        status.value = "Connexion WebSocket…"
+        val wsUrl = if (s.realMarketData) Api.REAL_WS else Api.TEST_WS
+        stream.start(wsUrl, states.keys.map { "${it.lowercase()}@kline_${s.timeframe}" })
+        status.value = "Scan actif · ${states.size} jetons"
+
+        coroutineScope {
+            launch { while (true) { publish(); delay(1000) } }
+            launch { while (true) { loadBalance(); delay(30_000) } }
+            for (c in candles) handle(c)
+        }
+    }
+
+    private suspend fun seed(symbols: List<String>, s: Settings, rest: String) = coroutineScope {
+        val sem = Semaphore(6)
+        var done = 0
+        symbols.map { sym ->
+            async {
+                sem.withPermit {
+                    try {
+                        val ks = api.closedKlines(rest, sym, s.timeframe, 150)
+                        val st = states[sym]
+                        if (st != null) for (k in ks) {
+                            st.closeBar(k.close, s)
+                            st.lastOpenTime = k.openTime
+                            st.price = k.close
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                    done++
+                    if (done % 20 == 0 || done == symbols.size) status.value = "Initialisation… $done/${symbols.size}"
+                }
+            }
+        }.awaitAll()
+    }
+
+    private fun handle(c: Candle) {
+        val st = states[c.symbol] ?: return
+        val s = store.flow.value
+        st.price = c.close
+        if (c.closed) {
+            if (c.openTime <= st.lastOpenTime) return
+            st.lastOpenTime = c.openTime
+            st.closeBar(c.close, s)
+        }
+        st.updateLive(c.close)
+        manage(st, c.closed, s)
+    }
+
+    // ---- Stratégie : divergence EMA7 / EMA25
+    private fun manage(st: SymState, closedBar: Boolean, s: Settings) {
+        val sym = st.symbol
+        val now = System.currentTimeMillis()
+        val evalNow = !s.signalOnClose || closedBar
+        val g = if (s.signalOnClose) st.gap else st.liveGap
+        val prev = if (s.signalOnClose) st.prevGap else st.gap
+
+        val pos = open[sym]
+        if (pos != null) {
+            if (sym in selling || (retryAt[sym] ?: 0L) > now) return
+            var p = pos
+            if (evalNow && g > p.peakGap) {
+                p = p.copy(peakGap = g)
+                open[sym] = p
+            }
+            val reason: String? = when {
+                s.stopLossPct > 0 && st.price <= p.entryPrice * (1 - s.stopLossPct / 100.0) -> "Stop-loss"
+                evalNow && g < p.peakGap && (g <= 0.0 || g <= p.peakGap - s.exitDropPct) -> "Écart EMA décroissant"
+                else -> null
+            }
+            if (reason != null) closePosition(p, reason)
+            return
+        }
+
+        if (!evalNow || !s.autoTrade) return
+        if (!st.armed || g < s.entryGapPct || g <= prev) return
+        if (sym in buying || open.size + buying.size >= s.maxPositions) return
+        if (now - st.lastTrade < s.cooldownMin * 60_000L) return
+        if (st.volume24h < s.minVolume24h || st.bars < 30) return
+        openPosition(st, g, s)
+    }
+
+    private fun openPosition(st: SymState, gap: Double, s: Settings) {
+        val sym = st.symbol
+        val rule = rules[sym] ?: return
+        st.lastTrade = System.currentTimeMillis()
+        if (s.apiKey.isBlank() || s.apiSecret.isBlank()) {
+            if (!keyWarned) {
+                keyWarned = true
+                log("Signal sur $sym ignoré : clés API testnet absentes")
+            }
+            return
+        }
+        if (s.quoteAmount < rule.minNotional) {
+            log("$sym : montant ${f(s.quoteAmount, 2)} inférieur au minimum ${f(rule.minNotional, 2)} USDT")
+            return
+        }
+        buying.add(sym)
+        log("Cassure détectée sur $sym · écart ${f(gap, 3)} %")
+        scope.launch {
+            try {
+                val r = api.marketBuy(s, sym, rule.base, s.quoteAmount)
+                val entry = r.quote / r.grossQty
+                open[sym] = Position(sym, r.netQty, entry, r.quote, System.currentTimeMillis(), gap)
+                files.savePositions(open.values)
+                st.armed = false
+                publishPositions()
+                log("ACHAT $sym à ${f(entry, 6)} · ${f(r.quote, 2)} USDT")
+                Notifier.trade(app, 100 + abs(sym.hashCode() % 1000), "Position ouverte · $sym", "Entrée ${f(entry, 6)} · écart EMA ${f(gap, 3)} %")
+                loadBalance()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("Achat $sym refusé : ${e.message}")
+            } finally {
+                buying.remove(sym)
+            }
+        }
+    }
+
+    private fun closePosition(p: Position, reason: String) {
+        if (!selling.add(p.symbol)) return
+        scope.launch {
+            try {
+                val s = store.flow.value
+                val rule = rules[p.symbol] ?: api.testnetRules().also { rules = it }[p.symbol]
+                    ?: throw IllegalStateException("paire introuvable sur la testnet")
+                val qty = BigDecimal.valueOf(p.qty).divide(rule.step, 0, RoundingMode.DOWN).multiply(rule.step)
+                require(qty.signum() > 0 && qty >= rule.minQty) { "quantité trop faible pour être vendue" }
+                val r = api.marketSell(s, p.symbol, rule.base, qty)
+                val exit = r.quote / r.grossQty
+                val pnl = r.quote - p.cost
+                val rec = TradeRecord(
+                    p.symbol, p.qty, p.entryPrice, exit, p.cost, r.quote, pnl,
+                    pnl / p.cost * 100.0, p.openedAt, System.currentTimeMillis(), reason
+                )
+                open.remove(p.symbol)
+                files.savePositions(open.values)
+                files.appendTrade(rec)
+                journal.value = listOf(rec) + journal.value
+                states[p.symbol]?.lastTrade = System.currentTimeMillis()
+                publishPositions()
+                log("VENTE ${p.symbol} à ${f(exit, 6)} · PnL ${f(pnl, 3)} USDT (${reason})")
+                Notifier.trade(
+                    app, 100 + abs(p.symbol.hashCode() % 1000), "Position clôturée · ${p.symbol}",
+                    "$reason · PnL ${f(pnl, 3)} USDT (${f(rec.pnlPct, 2)} %)"
+                )
+                loadBalance()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                retryAt[p.symbol] = System.currentTimeMillis() + 60_000L
+                log("Vente ${p.symbol} échouée : ${e.message}")
+            } finally {
+                selling.remove(p.symbol)
+            }
+        }
+    }
+
+    // ---- Publication vers l'UI
+    private fun publish() {
+        val s = store.flow.value
+        val list = states.values.filter { it.price > 0 && !it.ema25.isNaN() }.map { st ->
+            val g = st.liveGap
+            val phase = when {
+                st.symbol in open || (st.armed && g >= s.entryGapPct) -> Phase.BREAKOUT
+                st.armed && g > s.calmGapPct -> Phase.WAKING
+                st.calm >= s.calmBars -> Phase.CALM
+                else -> Phase.NORMAL
+            }
+            SymbolView(st.symbol, st.price, g, phase, st.calm, st.volume24h)
+        }
+        symbols.value = list.sortedWith(
+            compareBy<SymbolView>(
+                { -it.phase.ordinal },
+                { if (it.phase == Phase.CALM) -it.calmBars.toDouble() else -abs(it.gapPct) }
+            )
+        )
+        publishPositions()
+    }
+
+    private fun publishPositions() {
+        positions.value = open.values.map { p ->
+            val st = states[p.symbol]
+            val price = st?.price ?: 0.0
+            PositionView(p, price, if (price > 0) (price / p.entryPrice - 1) * 100.0 else 0.0, st?.liveGap ?: 0.0)
+        }
+    }
+
+    private suspend fun loadBalance() {
+        val s = store.flow.value
+        if (s.apiKey.isBlank() || s.apiSecret.isBlank()) return
+        try {
+            balance.value = api.usdtBalance(s)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun log(msg: String) {
+        Log.d("CalmBreakout", msg)
+        logs.update { (listOf(LogEntry(System.currentTimeMillis(), msg)) + it).take(300) }
+    }
+}

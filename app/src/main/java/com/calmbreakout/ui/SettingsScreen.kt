@@ -1,0 +1,219 @@
+package com.calmbreakout.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.calmbreakout.Settings
+import com.calmbreakout.TradingApp
+import kotlinx.coroutines.launch
+import java.math.BigDecimal
+
+@Composable
+fun SettingsScreen(pad: PaddingValues) {
+    val e = TradingApp.engine
+    val s by e.store.flow.collectAsState()
+    val scope = rememberCoroutineScope()
+    fun upd(f: (Settings) -> Settings) = e.store.update(f)
+
+    var key by remember { mutableStateOf(s.apiKey) }
+    var secret by remember { mutableStateOf(s.apiSecret) }
+    var showSecret by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var testMsg by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(
+        Modifier
+            .fillMaxSize()
+            .padding(pad),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item { ScreenTitle("Réglages", "Les clés sont chiffrées sur l'appareil") }
+
+        item {
+            Section("API testnet Binance", "Clés créées sur testnet.binance.vision") {
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it; upd { s -> s.copy(apiKey = it.trim()) } },
+                    label = { Text("Clé API") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = secret, onValueChange = { secret = it; upd { s -> s.copy(apiSecret = it.trim()) } },
+                    label = { Text("Clé secrète") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showSecret = !showSecret }) {
+                            Icon(if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
+                        }
+                    }
+                )
+                Button(
+                    onClick = {
+                        testing = true
+                        testMsg = null
+                        scope.launch { testMsg = e.testConnection(); testing = false }
+                    },
+                    enabled = !testing && key.isNotBlank() && secret.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Pal.Mint, contentColor = Color(0xFF00281D)),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (testing) "Test en cours…" else "Tester la connexion", fontWeight = FontWeight.Bold) }
+                testMsg?.let {
+                    Text(it, color = if (it.startsWith("Échec")) Pal.Red else Pal.Mint, fontSize = 13.sp)
+                }
+            }
+        }
+
+        item {
+            Section("Source des données", "Appliqué au prochain démarrage du scan") {
+                ToggleRow(
+                    "Marché réel (flux public)",
+                    "Signaux calculés sur les vrais cours Binance, ordres envoyés à la testnet",
+                    s.realMarketData
+                ) { v -> upd { it.copy(realMarketData = v) } }
+            }
+        }
+
+        item {
+            Section("Stratégie EMA7 / EMA25", "Écart = (EMA7 − EMA25) / EMA25, en pourcentage") {
+                Text("Intervalle des bougies", color = Pal.Muted, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("1m", "3m", "5m", "15m").forEach { tf ->
+                        FilterChip(
+                            selected = s.timeframe == tf, onClick = { upd { it.copy(timeframe = tf) } },
+                            label = { Text(tf) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Pal.Mint.copy(alpha = 0.18f), selectedLabelColor = Pal.Mint
+                            )
+                        )
+                    }
+                }
+                PairRow(
+                    { NumField("Écart de calme ≤", s.calmGapPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(calmGapPct = v) } } },
+                    { NumField("Barres de calme", s.calmBars.toDouble(), "", Modifier.weight(1f), int = true) { v -> upd { it.copy(calmBars = v.toInt().coerceAtLeast(1)) } } },
+                )
+                PairRow(
+                    { NumField("Écart d'entrée ≥", s.entryGapPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(entryGapPct = v) } } },
+                    { NumField("Repli de sortie", s.exitDropPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(exitDropPct = v) } } },
+                )
+                ToggleRow(
+                    "Signaux à la clôture de bougie",
+                    "Plus fiable. Désactivé : réaction à chaque tick, plus rapide mais plus bruyant",
+                    s.signalOnClose
+                ) { v -> upd { it.copy(signalOnClose = v) } }
+            }
+        }
+
+        item {
+            Section("Risque", "Chaque position est ouverte au marché") {
+                PairRow(
+                    { NumField("Montant par trade", s.quoteAmount, "USDT", Modifier.weight(1f)) { v -> upd { it.copy(quoteAmount = v) } } },
+                    { NumField("Positions max", s.maxPositions.toDouble(), "", Modifier.weight(1f), int = true) { v -> upd { it.copy(maxPositions = v.toInt().coerceAtLeast(1)) } } },
+                )
+                PairRow(
+                    { NumField("Stop-loss (0 = off)", s.stopLossPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(stopLossPct = v) } } },
+                    { NumField("Pause par jeton", s.cooldownMin.toDouble(), "min", Modifier.weight(1f), int = true) { v -> upd { it.copy(cooldownMin = v.toInt().coerceAtLeast(0)) } } },
+                )
+                NumField("Volume minimum sur 24 h", s.minVolume24h, "USDT", Modifier.fillMaxWidth()) { v -> upd { it.copy(minVolume24h = v) } }
+            }
+        }
+
+        item {
+            Text(
+                "Intervalle, source et volume minimum sont pris en compte au redémarrage du scan. Les seuils et le risque s'appliquent immédiatement.",
+                color = Pal.Muted, fontSize = 12.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String, subtitle: String, content: @Composable () -> Unit) {
+    AppCard {
+        Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text(subtitle, color = Pal.Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+    }
+}
+
+@Composable
+private fun PairRow(a: @Composable () -> Unit, b: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        a()
+        b()
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(subtitle, color = Pal.Muted, fontSize = 12.sp)
+        }
+        Switch(
+            checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = Pal.Mint, checkedThumbColor = Pal.Bg)
+        )
+    }
+}
+
+@Composable
+private fun NumField(
+    label: String, value: Double, suffix: String, modifier: Modifier = Modifier,
+    int: Boolean = false, onValue: (Double) -> Unit
+) {
+    var text by remember {
+        mutableStateOf(if (int) value.toLong().toString() else BigDecimal.valueOf(value).stripTrailingZeros().toPlainString())
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { t ->
+            text = t
+            t.replace(',', '.').toDoubleOrNull()?.let(onValue)
+        },
+        label = { Text(label, maxLines = 1) },
+        suffix = if (suffix.isNotEmpty()) ({ Text(suffix) }) else null,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = if (int) KeyboardType.Number else KeyboardType.Decimal),
+        modifier = modifier
+    )
+}
