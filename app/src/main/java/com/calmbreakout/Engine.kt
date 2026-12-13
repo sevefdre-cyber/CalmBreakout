@@ -32,6 +32,7 @@ import kotlin.math.abs
 private const val K7 = 2.0 / 8.0
 private const val K25 = 2.0 / 26.0
 private const val ARM_BARS = 8
+private const val DIP_BARS = 3 // un creux isolé avant la cassure ne désarme plus le signal
 
 fun f(x: Double, d: Int = 4): String = String.format(Locale.US, "%.${d}f", x)
 
@@ -85,6 +86,9 @@ class SymState(val symbol: String) {
     var lastTrade = 0L
     var extClosed = 0.0   // % du prix au-dessus de l'EMA25 à la dernière clôture
     var volRatio = 0.0    // volume de la dernière bougie / moyenne des 20 précédentes
+    private var dip = 0
+    private val gh = DoubleArray(4)   // gh[0] = écart actuel, gh[1] = précédent, ...
+    private val ch = DoubleArray(7)   // ch[0] = clôture actuelle, ch[1] = précédente, ...
     private val vols = DoubleArray(20)
     private var volN = 0
     private var volPos = 0
@@ -102,6 +106,11 @@ class SymState(val symbol: String) {
         volPos = (volPos + 1) % vols.size
         prevGap = gap
         gap = (ema7 - ema25) / ema25 * 100.0
+        for (k in gh.size - 1 downTo 1) gh[k] = gh[k - 1]
+        gh[0] = gap
+        for (k in ch.size - 1 downTo 1) ch[k] = ch[k - 1]
+        ch[0] = close
+        dip = if (gap < -s.calmGapPct) dip + 1 else 0
         if (abs(gap) <= s.calmGapPct) {
             calm++
             sinceCalm = 0
@@ -110,10 +119,22 @@ class SymState(val symbol: String) {
             calm = 0
             if (armed) {
                 sinceCalm++
-                if (sinceCalm > ARM_BARS || gap < -s.calmGapPct) armed = false
+                if (sinceCalm > ARM_BARS || dip >= DIP_BARS) armed = false
             }
         }
         liveGap = gap
+    }
+
+    /** Confirmation anti-fausse cassure : écart croissant sur N bougies et/ou clôture au-dessus des N précédentes. */
+    fun confirmed(s: Settings): Boolean {
+        for (k in 0 until s.confirmBars.coerceIn(0, 3)) if (!(gh[k] > gh[k + 1])) return false
+        val n = s.breakHighBars.coerceIn(0, 6)
+        if (n > 0) {
+            var m = -Double.MAX_VALUE
+            for (k in 1..n) if (ch[k] > m) m = ch[k]
+            if (!(ch[0] > m)) return false
+        }
+        return true
     }
 
     fun updateLive(p: Double) {
@@ -380,15 +401,21 @@ class Engine(private val app: Context) {
                 p = p.copy(peakGap = if (newGapPeak) g else p.peakGap, peakPrice = maxOf(ref, st.price))
                 open[sym] = p
             }
-            val stopLevel = when {
-                beActive -> p.entryPrice * 1.001
-                s.stopLossPct > 0 -> p.entryPrice * (1 - s.stopLossPct / 100.0)
-                else -> 0.0
+            var stopLevel = 0.0
+            var stopWhy = ""
+            if (s.stopLossPct > 0) { stopLevel = p.entryPrice * (1 - s.stopLossPct / 100.0); stopWhy = "Stop-loss" }
+            if (beActive) {
+                val l = p.entryPrice * 1.001
+                if (l > stopLevel) { stopLevel = l; stopWhy = "Break-even" }
+            }
+            if (s.priceTrailPct > 0) {
+                val l = ref * (1 - s.priceTrailPct / 100.0)
+                if (l > stopLevel) { stopLevel = l; stopWhy = "Stop suiveur" }
             }
             // Le repli toléré grandit avec le pic : on laisse courir les grosses envolées.
             val drop = maxOf(s.exitDropPct, p.peakGap * s.trailPct / 100.0)
             val reason: String? = when {
-                stopLevel > 0 && st.price <= stopLevel -> if (beActive) "Break-even" else "Stop-loss"
+                stopLevel > 0 && st.price <= stopLevel -> stopWhy
                 evalNow && g < p.peakGap && (g <= 0.0 || g <= p.peakGap - drop) -> "Écart EMA décroissant"
                 else -> null
             }
@@ -402,6 +429,7 @@ class Engine(private val app: Context) {
         val ext = if (s.signalOnClose) st.extClosed else (st.price / st.ema25 - 1.0) * 100.0
         if (s.maxExtPct > 0 && ext > s.maxExtPct) return
         if (s.minVolRatio > 0 && st.volRatio < s.minVolRatio) return
+        if (!st.confirmed(s)) return
         if (sym in buying || open.size + buying.size >= s.maxPositions) return
         if (now - st.lastTrade < s.cooldownMin * 60_000L) return
         if (st.volume24h < s.minVolume24h || st.bars < 30 || !passes(st, s)) return

@@ -39,6 +39,7 @@ import com.calmbreakout.BtTf
 import com.calmbreakout.TokenAnalysis
 import com.calmbreakout.Stats
 import com.calmbreakout.TIMEFRAMES
+import com.calmbreakout.UNIVERSE_MODES
 import com.calmbreakout.TradingApp
 
 @Composable
@@ -51,6 +52,7 @@ fun BacktestScreen(pad: PaddingValues) {
     var tf by remember { mutableStateOf(s.timeframe) }
     var depth by remember { mutableIntStateOf(2000) }
     var nSym by remember { mutableIntStateOf(40) }
+    var mode by remember { mutableStateOf("Liquides") }
     var token by remember { mutableStateOf("ALGO") }
     var applied by remember { mutableStateOf<String?>(null) }
 
@@ -67,25 +69,30 @@ fun BacktestScreen(pad: PaddingValues) {
             AppCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Choice("Intervalle", TIMEFRAMES, tf, { it }) { tf = it }
-                    Choice("Profondeur d'historique", listOf(1000, 2000, 3000), depth, { "$it bougies" }) { depth = it }
-                    Choice("Jetons testés (les plus liquides)", listOf(20, 40, 60), nSym, { "$it jetons" }) { nSym = it }
+                    Choice("Profondeur d'historique", listOf(1000, 2000, 3000, 5000, 10000), depth, { "$it bougies" }) { depth = it }
+                    Choice("Nombre de jetons testés", listOf(20, 40, 60), nSym, { "$it jetons" }) { nSym = it }
+                    Choice("Sélection des jetons", UNIVERSE_MODES, mode, { it }) { mode = it }
+                    Text(
+                        "Liquides : les plus échangés. Mouvementés : plus forte amplitude sur 24 h, plus proches de vos exemples INIT et ALGO. Mixte : moitié-moitié.",
+                        color = Pal.Muted, fontSize = 12.sp
+                    )
                     Spacer(Modifier.height(2.dp))
                     Button(
-                        onClick = { bt.start(listOf(tf), false, depth, nSym) },
+                        onClick = { bt.start(listOf(tf), false, depth, nSym, mode) },
                         enabled = !ui.running,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Pal.Calm, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Tester les seuils actuels de $tf", fontWeight = FontWeight.Bold) }
                     Button(
-                        onClick = { bt.start(listOf(tf), true, depth, nSym) },
+                        onClick = { bt.start(listOf(tf), true, depth, nSym, mode) },
                         enabled = !ui.running,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Pal.Mint, contentColor = Color(0xFF00281D)),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Optimiser $tf", fontWeight = FontWeight.Bold) }
                     OutlinedButton(
-                        onClick = { bt.start(TIMEFRAMES, true, depth, nSym) },
+                        onClick = { bt.start(TIMEFRAMES, true, depth, nSym, mode) },
                         enabled = !ui.running,
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Optimiser les 3 intervalles") }
@@ -236,7 +243,9 @@ private fun profileText(p: com.calmbreakout.Profile): String {
     fun opt(v: Double, unit: String, d: Int = 1) = if (v > 0) fmtNum(v, d) + unit else "off"
     return "calme ≤ ${fmtNum(p.calmGapPct, 3)} % × ${p.calmBars} barres · entrée ≥ ${fmtNum(p.entryGapPct, 3)} % · " +
         "repli ${fmtNum(p.exitDropPct, 3)} % · suivi du pic ${opt(p.trailPct, " %", 0)} · stop-loss ${opt(p.stopLossPct, " %", 2)} · " +
-        "break-even ${opt(p.breakEvenPct, " %")} · extension max ${opt(p.maxExtPct, " %")} · volume min ${opt(p.minVolRatio, "×")}"
+        "break-even ${opt(p.breakEvenPct, " %")} · stop suiveur ${opt(p.priceTrailPct, " %")} · extension max ${opt(p.maxExtPct, " %")} · " +
+        "volume min ${opt(p.minVolRatio, "×")} · hausse confirmée ${if (p.confirmBars > 0) "${p.confirmBars} barres" else "off"} · " +
+        "clôture > ${if (p.breakHighBars > 0) "${p.breakHighBars} clôtures" else "off"}"
 }
 
 @Composable
@@ -249,7 +258,7 @@ private fun AnalysisCard(a: TokenAnalysis) {
         Spacer(Modifier.height(10.dp))
         Text(
             "${a.calmPhases} phase(s) de calme · écart EMA maximal ${fmtNum(a.maxGapPct, 2)} % · " +
-                "achats bloqués : ${a.blockedExt} par l'extension, ${a.blockedVol} par le volume",
+                "achats bloqués : ${a.blockedExt} par l'extension, ${a.blockedVol} par le volume, ${a.blockedConf} par la confirmation",
             fontSize = 13.sp
         )
         Spacer(Modifier.height(8.dp))
@@ -272,6 +281,24 @@ private fun AnalysisCard(a: TokenAnalysis) {
                     "${fmtPrice(t.entryP)} → ${fmtPrice(t.exitP)} · plus haut +${fmtNum(t.runUpPct, 1)} % · ${t.reason}",
                     color = Pal.Muted, fontSize = 12.sp
                 )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text("Hausses rapides repérées (≥ ${fmtNum(a.moveThresholdPct, 1)} % en 12 bougies)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        if (a.moves.isEmpty()) {
+            Text("Aucune hausse de cette ampleur sur la période.", color = Pal.Muted, fontSize = 12.sp)
+        } else {
+            val taken = a.moves.count { it.taken }
+            Text("${taken} prise(s) sur ${a.moves.size}", color = Pal.Muted, fontSize = 12.sp)
+            a.moves.take(20).forEach { m ->
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Badge(if (m.taken) "Prise" else "Manquée", if (m.taken) Pal.Mint else Pal.Waking)
+                    Spacer(Modifier.padding(horizontal = 6.dp))
+                    Text("${fmtDate(m.t)} · +${fmtNum(m.runUpPct, 1)} %", fontSize = 13.sp)
+                }
+                Text(m.reason, color = Pal.Muted, fontSize = 12.sp)
             }
         }
     }

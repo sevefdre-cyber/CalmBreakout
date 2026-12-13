@@ -84,6 +84,9 @@ class SettingsStore(ctx: Context) {
             breakEvenPct = dbl("p.$tf.breakEvenPct", d.breakEvenPct),
             maxExtPct = dbl("p.$tf.maxExtPct", d.maxExtPct),
             minVolRatio = dbl("p.$tf.minVolRatio", d.minVolRatio),
+            priceTrailPct = dbl("p.$tf.priceTrailPct", d.priceTrailPct),
+            confirmBars = plain.getInt("p.$tf.confirmBars", d.confirmBars),
+            breakHighBars = plain.getInt("p.$tf.breakHighBars", d.breakHighBars),
         )
     }
 
@@ -99,6 +102,9 @@ class SettingsStore(ctx: Context) {
             .putString("p.$tf.breakEvenPct", p.breakEvenPct.toString())
             .putString("p.$tf.maxExtPct", p.maxExtPct.toString())
             .putString("p.$tf.minVolRatio", p.minVolRatio.toString())
+            .putString("p.$tf.priceTrailPct", p.priceTrailPct.toString())
+            .putInt("p.$tf.confirmBars", p.confirmBars)
+            .putInt("p.$tf.breakHighBars", p.breakHighBars)
             .apply() // écriture en arrière-plan
     }
 

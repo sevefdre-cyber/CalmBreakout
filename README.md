@@ -30,6 +30,12 @@ Les 70 % les plus anciens servent à choisir, les 30 % récents à valider. « A
 Dans **Backtest > Analyser un jeton**, saisissez par exemple `ALGO` ou `INIT` : l'app rejoue la stratégie sur ce jeton et liste les
 trades, le potentiel (plus haut atteint) et les raisons d'un éventuel achat manqué.
 
+## Nouveautés de la stratégie
+- Un creux isolé avant la cassure ne désarme plus le signal (il en faut 3 d'affilée).
+- Stop suiveur sur le prix, break-even réglable (par défaut plus tardif : 2 % en 15m, 3 % en 30m, 5 % en 1h).
+- Confirmation optionnelle : écart croissant sur N bougies, clôture au-dessus des N précédentes.
+- Backtest : historique jusqu'à 10 000 bougies, sélection « Liquides / Mouvementés / Mixte », liste des hausses rapides prises ou manquées.
+
 ## Stratégie
 - Écart = (EMA7 − EMA25) / EMA25 × 100.
 - Calme : |écart| ≤ seuil pendant N bougies. Le jeton est alors « armé ».

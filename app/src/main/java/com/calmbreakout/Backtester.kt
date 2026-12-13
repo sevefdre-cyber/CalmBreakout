@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -26,7 +27,12 @@ private const val BK25 = 2.0 / 26.0
 private const val FEE_PCT = 0.10      // frais par côté (%)
 private const val SLIP = 0.0005       // glissement par côté (fraction)
 private const val MIN_TRADES = 25     // en dessous, une combinaison n'est pas jugée
+private const val DIP = 3             // nb de bougies sous -seuil de calme avant de désarmer
 private val TF_MIN = mapOf("15m" to 15, "30m" to 30, "1h" to 60)
+private val MOVE_PCT = mapOf("15m" to 4.5, "30m" to 6.0, "1h" to 8.0) // hausse rapide = "mouvement" à repérer
+private const val MOVE_WINDOW = 12
+
+val UNIVERSE_MODES = listOf("Liquides", "Mouvementés", "Mixte")
 
 data class Stats(
     val trades: Int, val winRate: Double, val totalPct: Double,
@@ -49,10 +55,15 @@ data class TradeDetail(
     val netPct: Double, val runUpPct: Double, val reason: String,
 )
 
+/** Une hausse rapide repérée dans l'historique, prise ou non, avec la raison. */
+data class MissedMove(val t: Long, val runUpPct: Double, val taken: Boolean, val reason: String)
+
 data class TokenAnalysis(
     val symbol: String, val tf: String, val bars: Int, val days: Double, val params: Profile,
     val trades: List<TradeDetail>, val totalNetPct: Double,
-    val calmPhases: Int, val maxGapPct: Double, val blockedExt: Int, val blockedVol: Int,
+    val calmPhases: Int, val maxGapPct: Double,
+    val blockedExt: Int, val blockedVol: Int, val blockedConf: Int,
+    val moves: List<MissedMove>, val moveThresholdPct: Double,
 )
 
 data class BtUi(
@@ -87,11 +98,20 @@ private class Diag {
     var maxGap = 0.0
     var blockedExt = 0
     var blockedVol = 0
+    var blockedConf = 0
+    var armedArr = BooleanArray(0)
+    var calmArr = IntArray(0)
+    var inPosArr = BooleanArray(0)
+    fun alloc(n: Int) {
+        armedArr = BooleanArray(n)
+        calmArr = IntArray(n)
+        inPosArr = BooleanArray(n)
+    }
 }
 
 /**
  * Backtest de la stratégie EMA7/EMA25 (mêmes règles que le scanner) et optimisation des seuils :
- * grille étendue, affinage local, puis réglage des options de sortie/filtres, avec validation hors
+ * grille étendue, affinage local, puis réglage des sorties et des filtres, avec validation hors
  * échantillon (70 % / 30 % du temps).
  */
 class Backtester(private val api: Api, private val store: SettingsStore) {
@@ -106,12 +126,12 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         ui.update { it.copy(running = false, message = "Annulé") }
     }
 
-    fun start(tfs: List<String>, optimize: Boolean, depth: Int, nSymbols: Int) {
+    fun start(tfs: List<String>, optimize: Boolean, depth: Int, nSymbols: Int, mode: String) {
         if (job?.isActive == true) return
         ui.update { it.copy(running = true, progress = 0f, message = "Préparation…", error = null) }
         job = scope.launch {
             try {
-                tfs.forEachIndexed { i, tf -> runTf(tf, optimize, depth, nSymbols, i, tfs.size) }
+                tfs.forEachIndexed { i, tf -> runTf(tf, optimize, depth, nSymbols, mode, i, tfs.size) }
                 ui.update { it.copy(running = false, progress = 1f, message = "Terminé") }
             } catch (e: CancellationException) {
                 throw e
@@ -143,9 +163,11 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 val det = ArrayList<TradeDetail>()
                 val diag = Diag()
                 simulate(listOf(d), p, tfMin, Long.MAX_VALUE, agg, other, null, det, diag)
+                val thr = MOVE_PCT[tf] ?: 5.0
                 val res = TokenAnalysis(
                     sym, tf, raw.c.size, raw.c.size * tfMin / 1440.0, p, det, agg.sum,
-                    diag.armedEvents, diag.maxGap, diag.blockedExt, diag.blockedVol
+                    diag.armedEvents, diag.maxGap, diag.blockedExt, diag.blockedVol, diag.blockedConf,
+                    findMoves(d, det, diag, p, thr), thr
                 )
                 ui.update { it.copy(running = false, progress = 1f, message = "Analyse de $sym terminée", analysis = res) }
             } catch (e: CancellationException) {
@@ -156,14 +178,67 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         }
     }
 
+    /** Repère les hausses rapides et explique pourquoi chacune a été prise ou ratée. */
+    private fun findMoves(d: SymData, trades: List<TradeDetail>, diag: Diag, p: Profile, thr: Double): List<MissedMove> {
+        val out = ArrayList<MissedMove>()
+        val n = d.c.size
+        var i = 30
+        while (i < n - MOVE_WINDOW) {
+            var hi = d.c[i]
+            for (k in i + 1..i + MOVE_WINDOW) if (d.h[k] > hi) hi = d.h[k]
+            val up = (hi / d.c[i] - 1.0) * 100.0
+            if (up >= thr) {
+                val t0 = d.t[i]
+                val t1 = d.t[i + MOVE_WINDOW]
+                val taken = trades.firstOrNull { it.entryT in t0..t1 }
+                val reason: String
+                if (taken != null) {
+                    reason = "Trade pris : ${fmtPct(taken.netPct)} net"
+                } else if (diag.inPosArr[i]) {
+                    reason = "Position déjà ouverte"
+                } else {
+                    val last = minOf(n - 1, i + 3)
+                    var armedAny = false
+                    var maxG = -1e9
+                    for (k in i..last) {
+                        if (diag.armedArr[k]) armedAny = true
+                        if (d.gap[k] > maxG) maxG = d.gap[k]
+                    }
+                    var calmMax = 0
+                    var minG = 1e9
+                    for (k in max(0, i - 12)..i) {
+                        if (diag.calmArr[k] > calmMax) calmMax = diag.calmArr[k]
+                        if (k >= i - 8 && d.gap[k] < minG) minG = d.gap[k]
+                    }
+                    reason = when {
+                        !armedAny && calmMax >= p.calmBars ->
+                            "Désarmé avant la cassure (calme atteint puis délai dépassé ou creux prolongé ; écart min ${fmtPct(minG)})"
+                        !armedAny ->
+                            "Pas armé : calme max $calmMax/${p.calmBars} barres avant le départ, écart min ${fmtPct(minG)}"
+                        maxG < p.entryGapPct ->
+                            "Armé, mais l'écart n'a atteint que ${fmtPct(maxG)} (seuil d'entrée ${fmtPct(p.entryGapPct)})"
+                        else -> "Armé et seuil atteint, mais refusé (extension, volume, confirmation ou pause)"
+                    }
+                }
+                out.add(MissedMove(d.t[i + 1], up, taken != null, reason))
+                i += MOVE_WINDOW + 6
+            } else {
+                i++
+            }
+        }
+        return out
+    }
+
+    private fun fmtPct(x: Double) = String.format(java.util.Locale.US, "%.2f %%", x)
+
     // ---------- Orchestration ----------
-    private suspend fun runTf(tf: String, optimize: Boolean, depth: Int, nSym: Int, idx: Int, count: Int) {
+    private suspend fun runTf(tf: String, optimize: Boolean, depth: Int, nSym: Int, mode: String, idx: Int, count: Int) {
         val tfMin = TF_MIN[tf] ?: 15
         fun rep(base: Float, span: Float, frac: Float, msg: String) {
             ui.update { it.copy(progress = ((idx + base + span * frac) / count).coerceIn(0f, 1f), message = "$tf · $msg") }
         }
 
-        val data = load(tf, depth, nSym) { f, m -> rep(0f, 0.30f, f, m) }
+        val data = load(tf, depth, nSym, mode) { f, m -> rep(0f, 0.30f, f, m) }
         var tMin = Long.MAX_VALUE
         var tMax = Long.MIN_VALUE
         data.forEach { tMin = minOf(tMin, it.t.first()); tMax = maxOf(tMax, it.t.last()) }
@@ -180,20 +255,31 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
 
         val grid = grid(tf)
         val coarse = evaluateAll(data, grid, tfMin, split) { f ->
-            rep(0.35f, 0.35f, f, "Grille : ${(f * 100).toInt()} % (${grid.size} combinaisons)")
+            rep(0.35f, 0.30f, f, "Grille : ${(f * 100).toInt()} % (${grid.size} combinaisons)")
         }
-        val seeds = coarse.filter { it.second > -500 }.sortedByDescending { it.second }.take(3).map { it.first }
-        val fine = if (seeds.isEmpty()) emptyList() else {
-            val nb = seeds.flatMap { neighbors(it) }.distinct()
-            evaluateAll(data, nb, tfMin, split) { f -> rep(0.70f, 0.15f, f, "Affinage : ${(f * 100).toInt()} %") }
+        fun topSeeds(vararg lists: List<Pair<Profile, Double>>): List<Profile> =
+            lists.flatMap { it }.filter { it.second > -500 }.sortedByDescending { it.second }
+                .distinctBy { it.first }.take(3).map { it.first }
+
+        val fine = topSeeds(coarse).let { seeds ->
+            if (seeds.isEmpty()) emptyList<Pair<Profile, Double>>() else {
+                val nb = seeds.flatMap { neighbors(it) }.distinct()
+                evaluateAll(data, nb, tfMin, split) { f -> rep(0.65f, 0.15f, f, "Affinage : ${(f * 100).toInt()} %") }
+            }
         }
-        val seeds2 = (coarse + fine).filter { it.second > -500 }.sortedByDescending { it.second }
-            .distinctBy { it.first }.take(3).map { it.first }
-        val extra = if (seeds2.isEmpty()) emptyList() else {
-            val ex = seeds2.flatMap { extras(it, tf) }.distinct()
-            evaluateAll(data, ex, tfMin, split) { f -> rep(0.85f, 0.10f, f, "Sortie et filtres : ${(f * 100).toInt()} %") }
+        val exits = topSeeds(coarse, fine).let { seeds ->
+            if (seeds.isEmpty()) emptyList<Pair<Profile, Double>>() else {
+                val ex = seeds.flatMap { exitVariants(it, tf) }.distinct()
+                evaluateAll(data, ex, tfMin, split) { f -> rep(0.80f, 0.07f, f, "Sorties : ${(f * 100).toInt()} %") }
+            }
         }
-        val best = (coarse + fine + extra).filter { it.second > -500 }
+        val filters = topSeeds(coarse, fine, exits).let { seeds ->
+            if (seeds.isEmpty()) emptyList<Pair<Profile, Double>>() else {
+                val fl = seeds.flatMap { filterVariants(it, tf) }.distinct()
+                evaluateAll(data, fl, tfMin, split) { f -> rep(0.87f, 0.08f, f, "Filtres : ${(f * 100).toInt()} %") }
+            }
+        }
+        val best = (coarse + fine + exits + filters).filter { it.second > -500 }
             .distinctBy { it.first }.sortedByDescending { it.second }.take(8)
 
         rep(0.95f, 0.05f, 1f, "Calcul des statistiques…")
@@ -204,21 +290,43 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     private fun publish(r: BtTf) = ui.update { it.copy(results = it.results + (r.tf to r)) }
 
     // ---------- Données ----------
-    private suspend fun load(tf: String, depth: Int, nSym: Int, onProgress: (Float, String) -> Unit): List<SymData> {
+    private suspend fun fetchHistory(rest: String, sym: String, tf: String, depth: Int): RawBars? = try {
+        api.history(rest, sym, tf, depth)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        delay(1500) // limite de débit Binance : une seule nouvelle tentative
+        try {
+            api.history(rest, sym, tf, depth)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun load(tf: String, depth: Int, nSym: Int, mode: String, onProgress: (Float, String) -> Unit): List<SymData> {
         val s = store.flow.value
-        val key = "$tf|$depth|$nSym|${s.realMarketData}|${s.minPrice}|${s.maxPrice}|${s.excluded}|${s.minVolume24h}"
+        val key = "$tf|$depth|$nSym|$mode|${s.realMarketData}|${s.minPrice}|${s.maxPrice}|${s.excluded}|${s.minVolume24h}"
         cache[key]?.let { return it }
 
         val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
         onProgress(0f, "Sélection des jetons…")
         val rules = api.testnetRules()
         val excl = Universe.parseExcluded(s.excluded)
-        val picks = api.tickers(rest).filter { t ->
+        val pool = api.tickers(rest).filter { t ->
             val r = rules[t.symbol]
             r != null && Universe.eligible(r.base, excl) && !Universe.looksStable(t) &&
                 t.quoteVolume >= s.minVolume24h &&
                 (s.minPrice <= 0.0 || t.price >= s.minPrice) && (s.maxPrice <= 0.0 || t.price <= s.maxPrice)
-        }.sortedByDescending { it.quoteVolume }.take(nSym)
+        }
+        val liquid = pool.sortedByDescending { it.quoteVolume }
+        val movers = pool.sortedByDescending { (it.high - it.low) / max(it.price, 1e-12) }
+        val picks = when (mode) {
+            "Mouvementés" -> movers.take(nSym)
+            "Mixte" -> (liquid.take(nSym / 2) + movers).distinctBy { it.symbol }.take(nSym)
+            else -> liquid.take(nSym)
+        }
         require(picks.isNotEmpty()) { "Aucun jeton éligible avec ces filtres (volume, prix, exclusions)" }
 
         val sem = Semaphore(4)
@@ -227,13 +335,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
             picks.map { t ->
                 async(Dispatchers.IO) {
                     sem.withPermit {
-                        val d = try {
-                            api.history(rest, t.symbol, tf, depth)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
-                        }
+                        val d = fetchHistory(rest, t.symbol, tf, depth)
                         val k = done.incrementAndGet()
                         onProgress(k.toFloat() / picks.size, "Téléchargement de l'historique $k/${picks.size}")
                         d?.takeIf { it.c.size >= 200 }?.let { toSym(t.symbol, it) }
@@ -280,11 +382,15 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         detail: ArrayList<TradeDetail>? = null, diag: Diag? = null,
     ) {
         val coolBars = ceil(p.cooldownMin.toDouble() / tfMin).toInt()
+        val conf = p.confirmBars.coerceIn(0, 3)
+        val bh = p.breakHighBars.coerceIn(0, 6)
         for (d in data) {
             val n = d.c.size
+            diag?.alloc(n)
             var calm = 0
             var armed = false
             var since = 0
+            var dip = 0
             var inPos = false
             var entry = 0.0
             var peak = 0.0
@@ -297,15 +403,20 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 if (inPos) {
                     var exitP = Double.NaN
                     var why = ""
-                    val be = p.breakEvenPct > 0 && peakP >= entry * (1 + p.breakEvenPct / 100.0)
-                    val stopLvl = when {
-                        be -> entry * 1.001
-                        p.stopLossPct > 0 -> entry * (1 - p.stopLossPct / 100.0)
-                        else -> 0.0
+                    var stopLvl = 0.0
+                    var stopWhy = ""
+                    if (p.stopLossPct > 0) { stopLvl = entry * (1 - p.stopLossPct / 100.0); stopWhy = "Stop-loss" }
+                    if (p.breakEvenPct > 0 && peakP >= entry * (1 + p.breakEvenPct / 100.0)) {
+                        val l = entry * 1.001
+                        if (l > stopLvl) { stopLvl = l; stopWhy = "Break-even" }
+                    }
+                    if (p.priceTrailPct > 0) {
+                        val l = peakP * (1 - p.priceTrailPct / 100.0)
+                        if (l > stopLvl) { stopLvl = l; stopWhy = "Stop suiveur" }
                     }
                     if (stopLvl > 0 && d.l[i] <= stopLvl) {
                         exitP = minOf(stopLvl, d.o[i])
-                        why = if (be) "Break-even" else "Stop-loss"
+                        why = stopWhy
                     }
                     var xi = i
                     if (exitP.isNaN()) {
@@ -323,6 +434,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                         lastExit = i
                     }
                 }
+                dip = if (g < -p.calmGapPct) dip + 1 else 0
                 if (abs(g) <= p.calmGapPct) {
                     calm++
                     since = 0
@@ -334,18 +446,32 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                     calm = 0
                     if (armed) {
                         since++
-                        if (since > 8 || g < -p.calmGapPct) armed = false
+                        if (since > 8 || dip >= DIP) armed = false
                     }
+                }
+                if (diag != null) {
+                    diag.armedArr[i] = armed
+                    diag.calmArr[i] = calm
+                    diag.inPosArr[i] = inPos
                 }
                 if (!inPos && i >= 30 && i + 1 < n && armed && g >= p.entryGapPct &&
                     g > d.gap[i - 1] && i - lastExit > coolBars
                 ) {
                     val extBad = p.maxExtPct > 0 && d.ext[i] > p.maxExtPct
                     val volBad = p.minVolRatio > 0 && d.vr[i] < p.minVolRatio
+                    var confBad = false
+                    for (k in 0 until conf) if (!(d.gap[i - k] > d.gap[i - k - 1])) confBad = true
+                    if (bh > 0) {
+                        var m = -Double.MAX_VALUE
+                        for (k in 1..bh) if (d.c[i - k] > m) m = d.c[i - k]
+                        if (!(d.c[i] > m)) confBad = true
+                    }
                     if (extBad) {
                         diag?.let { it.blockedExt++ }
                     } else if (volBad) {
                         diag?.let { it.blockedVol++ }
+                    } else if (confBad) {
+                        diag?.let { it.blockedConf++ }
                     } else {
                         entry = d.o[i + 1] * (1 + SLIP)
                         inPos = true
@@ -469,13 +595,25 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         return out
     }
 
-    /** Variantes des options de sortie (suivi du pic, break-even) et des filtres (extension, volume). */
-    private fun extras(p: Profile, tf: String): List<Profile> {
+    /** Étape sorties : suivi du pic, break-even, stop suiveur sur le prix (36 variantes). */
+    private fun exitVariants(p: Profile, tf: String): List<Profile> {
         val b = Profiles.defaults(tf)
         val out = ArrayList<Profile>()
         for (t in listOf(0.0, 25.0, 35.0, 50.0)) for (be in listOf(0.0, b.breakEvenPct, b.breakEvenPct * 2)) {
-            for (ex in listOf(0.0, b.maxExtPct, b.maxExtPct * 1.5)) for (v in listOf(0.0, 1.5, 2.5)) {
-                out.add(p.copy(trailPct = t, breakEvenPct = be, maxExtPct = ex, minVolRatio = v))
+            for (pt in listOf(0.0, b.stopLossPct * 0.8, b.stopLossPct * 1.2)) {
+                out.add(p.copy(trailPct = t, breakEvenPct = be, priceTrailPct = r3(pt)))
+            }
+        }
+        return out
+    }
+
+    /** Étape filtres : extension, volume, hausse confirmée, cassure des clôtures (108 variantes). */
+    private fun filterVariants(p: Profile, tf: String): List<Profile> {
+        val b = Profiles.defaults(tf)
+        val out = ArrayList<Profile>()
+        for (ex in listOf(0.0, b.maxExtPct * 0.5, b.maxExtPct, b.maxExtPct * 1.5)) for (v in listOf(0.0, 1.5, 2.5)) {
+            for (cf in listOf(0, 2, 3)) for (bh in listOf(0, 3, 6)) {
+                out.add(p.copy(maxExtPct = ex, minVolRatio = v, confirmBars = cf, breakHighBars = bh))
             }
         }
         return out
