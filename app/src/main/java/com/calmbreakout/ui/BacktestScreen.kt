@@ -258,7 +258,7 @@ private fun AnalysisCard(a: TokenAnalysis) {
         Spacer(Modifier.height(10.dp))
         Text(
             "${a.calmPhases} phase(s) de calme · écart EMA maximal ${fmtNum(a.maxGapPct, 2)} % · " +
-                "achats bloqués : ${a.blockedExt} par l'extension, ${a.blockedVol} par le volume, ${a.blockedConf} par la confirmation",
+                "achats bloqués : ${a.blockedExt} par l'extension, ${a.blockedVol} par le volume, ${a.blockedConf} par la confirmation, ${a.blockedCool} par la pause",
             fontSize = 13.sp
         )
         Spacer(Modifier.height(8.dp))
@@ -266,7 +266,9 @@ private fun AnalysisCard(a: TokenAnalysis) {
             Text(
                 if (a.calmPhases == 0) "Aucune phase de calme détectée : élargissez « Écart de calme » ou réduisez le nombre de barres de calme."
                 else if (a.maxGapPct < a.params.entryGapPct) "L'écart n'a jamais atteint le seuil d'entrée : baissez « Écart d'entrée »."
-                else "Le calme et la cassure existent, mais les filtres (extension, volume) ou la pause ont bloqué l'achat.",
+                else if (a.blockedExt + a.blockedVol + a.blockedConf + a.blockedCool > 0)
+                    "Le calme et la cassure existent, mais ${a.blockedExt + a.blockedVol + a.blockedConf + a.blockedCool} achat(s) ont été refusés par un filtre ou la pause (détail dans la liste ci-dessous)."
+                else "Aucun filtre ni la pause n'a refusé d'achat. Quand l'écart a franchi le seuil d'entrée, le signal n'était pas armé (calme interrompu, creux prolongé ou délai dépassé). La liste ci-dessous donne la raison pour chaque hausse.",
                 color = Pal.Waking, fontSize = 13.sp
             )
         } else {

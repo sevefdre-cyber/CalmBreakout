@@ -62,7 +62,7 @@ data class TokenAnalysis(
     val symbol: String, val tf: String, val bars: Int, val days: Double, val params: Profile,
     val trades: List<TradeDetail>, val totalNetPct: Double,
     val calmPhases: Int, val maxGapPct: Double,
-    val blockedExt: Int, val blockedVol: Int, val blockedConf: Int,
+    val blockedExt: Int, val blockedVol: Int, val blockedConf: Int, val blockedCool: Int,
     val moves: List<MissedMove>, val moveThresholdPct: Double,
 )
 
@@ -99,6 +99,8 @@ private class Diag {
     var blockedExt = 0
     var blockedVol = 0
     var blockedConf = 0
+    var blockedCool = 0
+    var blockArr = IntArray(0)   // 1 extension, 2 volume, 3 confirmation, 4 pause
     var armedArr = BooleanArray(0)
     var calmArr = IntArray(0)
     var inPosArr = BooleanArray(0)
@@ -106,6 +108,7 @@ private class Diag {
         armedArr = BooleanArray(n)
         calmArr = IntArray(n)
         inPosArr = BooleanArray(n)
+        blockArr = IntArray(n)
     }
 }
 
@@ -166,7 +169,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 val thr = MOVE_PCT[tf] ?: 5.0
                 val res = TokenAnalysis(
                     sym, tf, raw.c.size, raw.c.size * tfMin / 1440.0, p, det, agg.sum,
-                    diag.armedEvents, diag.maxGap, diag.blockedExt, diag.blockedVol, diag.blockedConf,
+                    diag.armedEvents, diag.maxGap, diag.blockedExt, diag.blockedVol, diag.blockedConf, diag.blockedCool,
                     findMoves(d, det, diag, p, thr), thr
                 )
                 ui.update { it.copy(running = false, progress = 1f, message = "Analyse de $sym terminée", analysis = res) }
@@ -217,7 +220,18 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                             "Pas armé : calme max $calmMax/${p.calmBars} barres avant le départ, écart min ${fmtPct(minG)}"
                         maxG < p.entryGapPct ->
                             "Armé, mais l'écart n'a atteint que ${fmtPct(maxG)} (seuil d'entrée ${fmtPct(p.entryGapPct)})"
-                        else -> "Armé et seuil atteint, mais refusé (extension, volume, confirmation ou pause)"
+                        else -> {
+                            var code = 0
+                            var at = i
+                            for (k in i..last) if (diag.blockArr[k] != 0) { code = diag.blockArr[k]; at = k; break }
+                            when (code) {
+                                1 -> "Refusé par l'extension : prix ${fmtPct(d.ext[at])} au-dessus de l'EMA25 (max ${fmtPct(p.maxExtPct)})"
+                                2 -> "Refusé par le volume : ${String.format(java.util.Locale.US, "%.1f", d.vr[at])}× la moyenne (min ${p.minVolRatio}×)"
+                                3 -> "Refusé par la confirmation (hausse confirmée ou clôture au-dessus des précédentes)"
+                                4 -> "Refusé par la pause après un trade (${p.cooldownMin} min)"
+                                else -> "Armé et seuil atteint, mais aucune entrée possible (fin des données)"
+                            }
+                        }
                     }
                 }
                 out.add(MissedMove(d.t[i + 1], up, taken != null, reason))
@@ -454,31 +468,33 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                     diag.calmArr[i] = calm
                     diag.inPosArr[i] = inPos
                 }
-                if (!inPos && i >= 30 && i + 1 < n && armed && g >= p.entryGapPct &&
-                    g > d.gap[i - 1] && i - lastExit > coolBars
-                ) {
-                    val extBad = p.maxExtPct > 0 && d.ext[i] > p.maxExtPct
-                    val volBad = p.minVolRatio > 0 && d.vr[i] < p.minVolRatio
-                    var confBad = false
-                    for (k in 0 until conf) if (!(d.gap[i - k] > d.gap[i - k - 1])) confBad = true
-                    if (bh > 0) {
-                        var m = -Double.MAX_VALUE
-                        for (k in 1..bh) if (d.c[i - k] > m) m = d.c[i - k]
-                        if (!(d.c[i] > m)) confBad = true
-                    }
-                    if (extBad) {
-                        diag?.let { it.blockedExt++ }
-                    } else if (volBad) {
-                        diag?.let { it.blockedVol++ }
-                    } else if (confBad) {
-                        diag?.let { it.blockedConf++ }
+                if (!inPos && i >= 30 && i + 1 < n && armed && g >= p.entryGapPct && g > d.gap[i - 1]) {
+                    if (i - lastExit <= coolBars) {
+                        if (diag != null) { diag.blockedCool++; diag.blockArr[i] = 4 }
                     } else {
-                        entry = d.o[i + 1] * (1 + SLIP)
-                        inPos = true
-                        peak = g
-                        peakP = entry
-                        entryI = i + 1
-                        armed = false
+                        val extBad = p.maxExtPct > 0 && d.ext[i] > p.maxExtPct
+                        val volBad = p.minVolRatio > 0 && d.vr[i] < p.minVolRatio
+                        var confBad = false
+                        for (k in 0 until conf) if (!(d.gap[i - k] > d.gap[i - k - 1])) confBad = true
+                        if (bh > 0) {
+                            var m = -Double.MAX_VALUE
+                            for (k in 1..bh) if (d.c[i - k] > m) m = d.c[i - k]
+                            if (!(d.c[i] > m)) confBad = true
+                        }
+                        if (extBad) {
+                            if (diag != null) { diag.blockedExt++; diag.blockArr[i] = 1 }
+                        } else if (volBad) {
+                            if (diag != null) { diag.blockedVol++; diag.blockArr[i] = 2 }
+                        } else if (confBad) {
+                            if (diag != null) { diag.blockedConf++; diag.blockArr[i] = 3 }
+                        } else {
+                            entry = d.o[i + 1] * (1 + SLIP)
+                            inPos = true
+                            peak = g
+                            peakP = entry
+                            entryI = i + 1
+                            armed = false
+                        }
                     }
                 }
             }
