@@ -138,7 +138,7 @@ private fun bookExpl(
         var hi = entry
         val end = minOf(d.c.size - 1, xi + 24)
         for (k in ei..end) if (d.h[k] > hi) hi = d.h[k]
-        detail.add(TradeDetail(entryT, entry, exitT, exit, net * 100.0, (hi / entry - 1.0) * 100.0, why, rMult))
+        detail.add(TradeDetail(entryT, entry, exitT, exit, net * 100.0, (hi / entry - 1.0) * 100.0, why, rMult, d.sym))
     }
 }
 

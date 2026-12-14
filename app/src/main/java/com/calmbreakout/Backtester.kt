@@ -74,6 +74,7 @@ data class BtTf(
 data class TradeDetail(
     val entryT: Long, val entryP: Double, val exitT: Long, val exitP: Double,
     val netPct: Double, val runUpPct: Double, val reason: String, val rMult: Double = 0.0,
+    val symbol: String = "",
 )
 
 /** Une hausse rapide repérée dans l'historique, prise ou non, avec la raison. */
@@ -166,6 +167,24 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     }
 
     private val lastExpl = HashMap<String, ExplProfile>()
+
+    private class RunCtx(val data: List<SymData>, val tfMin: Int, val split: Long)
+    private val lastRun = HashMap<String, RunCtx>()
+
+    /** CSV des trades d'un réglage (rang 0 = réglage de départ, 1.. = classement), à partir des données déjà téléchargées. */
+    fun tradesCsv(strategy: String, tf: String, rank: Int): String? {
+        val ctx = lastRun["$strategy|$tf"] ?: return null
+        val r = ui.value.results["$strategy|$tf"] ?: return null
+        val res = (if (rank == 0) r.baseline else r.top.getOrNull(rank - 1)) ?: return null
+        val det = ArrayList<TradeDetail>()
+        if (strategy == "Explosion") {
+            val e = res.expl ?: return null
+            simulateExpl(ctx.data, e, ctx.tfMin, ctx.split, Agg(), Agg(), null, det, null)
+        } else {
+            simulate(ctx.data, res.params, ctx.tfMin, ctx.split, Agg(), Agg(), null, det, null)
+        }
+        return tradesToCsv(strategy, det, ctx.split)
+    }
 
     /** Rejoue la stratégie choisie sur un seul jeton. */
     fun analyze(symbolRaw: String, tf: String, depth: Int, strategy: String) {
@@ -361,6 +380,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         val split = tMin + ((tMax - tMin) * 0.7).toLong()
         val bars = data.map { it.c.size }.average().toInt()
         val days = bars * tfMin / 1440.0
+        lastRun["$strategy|$tf"] = RunCtx(data, tfMin, split)
 
         if (strategy == "Explosion") {
             runExpl(tf, optimize, data, tfMin, split, bars, days, idx, count)
@@ -679,7 +699,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
             var hi = entry
             val end = minOf(d.c.size - 1, xi + 24)
             for (k in ei..end) if (d.h[k] > hi) hi = d.h[k]
-            detail.add(TradeDetail(entryT, entry, exitT, exit, net, (hi / entry - 1.0) * 100.0, why))
+            detail.add(TradeDetail(entryT, entry, exitT, exit, net, (hi / entry - 1.0) * 100.0, why, symbol = d.sym))
         }
     }
 

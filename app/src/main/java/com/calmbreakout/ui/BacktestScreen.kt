@@ -39,7 +39,16 @@ import com.calmbreakout.BtTf
 import com.calmbreakout.TokenAnalysis
 import com.calmbreakout.Stats
 import com.calmbreakout.TIMEFRAMES
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import com.calmbreakout.STRATEGIES
+import com.calmbreakout.analysisCsv
+import com.calmbreakout.resultsCsv
+import com.calmbreakout.resultsJson
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.calmbreakout.UNIVERSE_MODES
 import com.calmbreakout.describeExpl
 import com.calmbreakout.describeProfile
@@ -59,6 +68,39 @@ fun BacktestScreen(pad: PaddingValues) {
     var strat by remember { mutableStateOf("EMA") }
     var token by remember { mutableStateOf("ALGO") }
     var applied by remember { mutableStateOf<String?>(null) }
+    val ctx = LocalContext.current
+    var tradesTarget by remember { mutableStateOf<Triple<String, String, Int>?>(null) }
+    val stamp = { SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) }
+
+    fun writeTo(uri: android.net.Uri?, text: String?, bom: Boolean) {
+        if (uri == null) return
+        if (text == null) {
+            applied = "Export impossible : données absentes (relancez le calcul)"
+            return
+        }
+        val ok = runCatching {
+            ctx.contentResolver.openOutputStream(uri)?.use { os ->
+                if (bom) os.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+                os.write(text.toByteArray(Charsets.UTF_8))
+            }
+        }.isSuccess
+        applied = if (ok) "Fichier enregistré" else "Échec de l'enregistrement du fichier"
+    }
+
+    val expCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        writeTo(uri, resultsCsv(bt.ui.value.results), true)
+    }
+    val expJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        writeTo(uri, resultsJson(bt.ui.value.results), false)
+    }
+    val expTrades = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val tg = tradesTarget
+        writeTo(uri, if (tg == null) null else bt.tradesCsv(tg.first, tg.second, tg.third), true)
+    }
+    val expAnalysis = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val an = bt.ui.value.analysis
+        writeTo(uri, if (an == null) null else analysisCsv(an), true)
+    }
 
     LazyColumn(
         Modifier
@@ -165,9 +207,39 @@ fun BacktestScreen(pad: PaddingValues) {
                             if (sName == "EMA") { params ->
                                 e.store.setProfile(k, params)
                                 applied = "Seuils appliqués pour $k" + if (k != s.timeframe) " (actifs quand vous passerez à cet intervalle)" else ""
-                            } else null
+                            } else null,
+                            { rank ->
+                                tradesTarget = Triple(sName, k, rank)
+                                expTrades.launch("backtest_trades_${sName}_${k}_r${rank}_${stamp()}.csv")
+                            }
                         )
                     }
+                }
+            }
+        }
+
+        if (ui.results.isNotEmpty() || ui.analysis != null) {
+            item {
+                AppCard {
+                    Text("Exporter pour analyse", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Fichiers à ouvrir dans un tableur ou à renvoyer pour analyse. Dates en UTC.", color = Pal.Muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { expCsv.launch("backtest_resultats_${stamp()}.csv") },
+                        enabled = ui.results.isNotEmpty(), modifier = Modifier.fillMaxWidth()
+                    ) { Text("Résultats et optimisation (CSV)") }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { expJson.launch("backtest_resultats_${stamp()}.json") },
+                        enabled = ui.results.isNotEmpty(), modifier = Modifier.fillMaxWidth()
+                    ) { Text("Résultats et optimisation (JSON)") }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { expAnalysis.launch("analyse_jeton_${stamp()}.csv") },
+                        enabled = ui.analysis != null, modifier = Modifier.fillMaxWidth()
+                    ) { Text("Analyse du jeton (CSV)") }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Les trades d'un réglage s'exportent depuis sa carte (« Trades CSV »).", color = Pal.Muted, fontSize = 12.sp)
                 }
             }
         }
@@ -200,7 +272,7 @@ private fun <T> Choice(title: String, options: List<T>, selected: T, label: (T) 
 }
 
 @Composable
-private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?) {
+private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?, onExportTrades: (Int) -> Unit) {
     val unit = if (r.strategy == "Explosion") "R" else "%"
     AppCard {
         Text("${r.tf} · ${if (r.strategy == "EMA") "EMA7/25" else "Explosion"} · ${r.symbols} jetons", fontWeight = FontWeight.Bold, fontSize = 17.sp)
@@ -211,6 +283,7 @@ private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?) 
         ParamsText(r.baseline)
         StatsText("Période d'optimisation", r.baseline.inSample, unit)
         StatsText("Période de validation", r.baseline.outSample, unit)
+        TextButton(onClick = { onExportTrades(0) }) { Text("Exporter les trades (CSV)", color = Pal.Calm) }
 
         if (r.optimized) {
             Spacer(Modifier.height(12.dp))
@@ -244,6 +317,7 @@ private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?) 
                         Spacer(Modifier.padding(horizontal = 6.dp))
                         Badge(if (res.validated) "Validé" else "Non validé", if (res.validated) Pal.Mint else Pal.Waking)
                         Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { onExportTrades(i + 1) }) { Text("Trades CSV", color = Pal.Muted) }
                         if (onApply != null) TextButton(onClick = { onApply(res.params) }) { Text("Appliquer", color = Pal.Calm) }
                     }
                     ParamsText(res)
