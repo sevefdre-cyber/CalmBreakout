@@ -39,7 +39,10 @@ import com.calmbreakout.BtTf
 import com.calmbreakout.TokenAnalysis
 import com.calmbreakout.Stats
 import com.calmbreakout.TIMEFRAMES
+import com.calmbreakout.STRATEGIES
 import com.calmbreakout.UNIVERSE_MODES
+import com.calmbreakout.describeExpl
+import com.calmbreakout.describeProfile
 import com.calmbreakout.TradingApp
 
 @Composable
@@ -53,6 +56,7 @@ fun BacktestScreen(pad: PaddingValues) {
     var depth by remember { mutableIntStateOf(2000) }
     var nSym by remember { mutableIntStateOf(40) }
     var mode by remember { mutableStateOf("Liquides") }
+    var strat by remember { mutableStateOf("EMA") }
     var token by remember { mutableStateOf("ALGO") }
     var applied by remember { mutableStateOf<String?>(null) }
 
@@ -68,6 +72,14 @@ fun BacktestScreen(pad: PaddingValues) {
         item {
             AppCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Choice("Stratégie", STRATEGIES, strat, { if (it == "EMA") "EMA7/25 (actuelle)" else "Explosion (nouvelle)" }) { strat = it }
+                    Text(
+                        if (strat == "EMA") "Logique actuelle : calme des EMA puis écart croissant."
+                        else "Explosion : compression de volatilité (ATR faible), puis grosse bougie verte à fort volume qui clôture près de son plus haut, " +
+                            "confirmée par l'écart EMA. Stop sous la bougie, risque fixe de 1 % du capital par trade, stop suiveur sur l'ATR. " +
+                            "Résultats en R (1 R = le risque pris). En test : pas encore branchée au trading réel.",
+                        color = Pal.Muted, fontSize = 12.sp
+                    )
                     Choice("Intervalle", TIMEFRAMES, tf, { it }) { tf = it }
                     Choice("Profondeur d'historique", listOf(1000, 2000, 3000, 5000, 10000), depth, { "$it bougies" }) { depth = it }
                     Choice("Nombre de jetons testés", listOf(20, 40, 60), nSym, { "$it jetons" }) { nSym = it }
@@ -78,21 +90,21 @@ fun BacktestScreen(pad: PaddingValues) {
                     )
                     Spacer(Modifier.height(2.dp))
                     Button(
-                        onClick = { bt.start(listOf(tf), false, depth, nSym, mode) },
+                        onClick = { bt.start(listOf(tf), false, depth, nSym, mode, strat) },
                         enabled = !ui.running,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Pal.Calm, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Tester les seuils actuels de $tf", fontWeight = FontWeight.Bold) }
+                    ) { Text(if (strat == "EMA") "Tester les seuils actuels de $tf" else "Tester Explosion en $tf", fontWeight = FontWeight.Bold) }
                     Button(
-                        onClick = { bt.start(listOf(tf), true, depth, nSym, mode) },
+                        onClick = { bt.start(listOf(tf), true, depth, nSym, mode, strat) },
                         enabled = !ui.running,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Pal.Mint, contentColor = Color(0xFF00281D)),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Optimiser $tf", fontWeight = FontWeight.Bold) }
                     OutlinedButton(
-                        onClick = { bt.start(TIMEFRAMES, true, depth, nSym, mode) },
+                        onClick = { bt.start(TIMEFRAMES, true, depth, nSym, mode, strat) },
                         enabled = !ui.running,
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Optimiser les 3 intervalles") }
@@ -105,7 +117,7 @@ fun BacktestScreen(pad: PaddingValues) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Analyser un jeton", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Text(
-                        "Rejoue la stratégie sur un seul jeton avec les seuils actuels de $tf, pour voir quels trades elle aurait pris. " +
+                        "Rejoue la stratégie choisie sur un seul jeton, pour voir quels trades elle aurait pris. " +
                             "Avec 1 000 bougies en 1h, l'historique couvre environ 41 jours.",
                         color = Pal.Muted, fontSize = 13.sp
                     )
@@ -115,7 +127,7 @@ fun BacktestScreen(pad: PaddingValues) {
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(
-                        onClick = { bt.analyze(token, tf, depth) },
+                        onClick = { bt.analyze(token, tf, depth, strat) },
                         enabled = !ui.running && token.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Analyser $token en $tf") }
@@ -143,12 +155,19 @@ fun BacktestScreen(pad: PaddingValues) {
         ui.analysis?.let { an -> item(key = "analysis") { AnalysisCard(an) } }
         applied?.let { msg -> item { Text(msg, color = Pal.Mint, fontSize = 13.sp) } }
 
-        TIMEFRAMES.filter { ui.results.containsKey(it) }.forEach { k ->
-            item(key = "res-$k") {
-                val r = ui.results.getValue(k)
-                ResultCard(r) { params ->
-                    e.store.setProfile(k, params)
-                    applied = "Seuils appliqués pour $k" + if (k != s.timeframe) " (actifs quand vous passerez à cet intervalle)" else ""
+        STRATEGIES.forEach { sName ->
+            TIMEFRAMES.forEach { k ->
+                val r = ui.results["$sName|$k"]
+                if (r != null) {
+                    item(key = "res-$sName-$k") {
+                        ResultCard(
+                            r,
+                            if (sName == "EMA") { params ->
+                                e.store.setProfile(k, params)
+                                applied = "Seuils appliqués pour $k" + if (k != s.timeframe) " (actifs quand vous passerez à cet intervalle)" else ""
+                            } else null
+                        )
+                    }
                 }
             }
         }
@@ -181,16 +200,17 @@ private fun <T> Choice(title: String, options: List<T>, selected: T, label: (T) 
 }
 
 @Composable
-private fun ResultCard(r: BtTf, onApply: (com.calmbreakout.Profile) -> Unit) {
+private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?) {
+    val unit = if (r.strategy == "Explosion") "R" else "%"
     AppCard {
-        Text("${r.tf} · ${r.symbols} jetons", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("${r.tf} · ${if (r.strategy == "EMA") "EMA7/25" else "Explosion"} · ${r.symbols} jetons", fontWeight = FontWeight.Bold, fontSize = 17.sp)
         Text("${r.barsPerSymbol} bougies par jeton (≈ ${fmtNum(r.days, 0)} jours)", color = Pal.Muted, fontSize = 12.sp)
         Spacer(Modifier.height(10.dp))
 
-        Text("Seuils actuels", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        Text(if (r.strategy == "EMA") "Seuils actuels" else "Réglages par défaut", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         ParamsText(r.baseline)
-        StatsText("Période d'optimisation", r.baseline.inSample)
-        StatsText("Période de validation", r.baseline.outSample)
+        StatsText("Période d'optimisation", r.baseline.inSample, unit)
+        StatsText("Période de validation", r.baseline.outSample, unit)
 
         if (r.optimized) {
             Spacer(Modifier.height(12.dp))
@@ -201,7 +221,9 @@ private fun ResultCard(r: BtTf, onApply: (com.calmbreakout.Profile) -> Unit) {
                 )
             } else {
                 val best = r.top.firstOrNull { it.validated }
-                if (best != null) {
+                if (best != null && onApply == null) {
+                    Text("Au moins un réglage est rentable sur les deux périodes. Cette stratégie est en test : elle n'est pas encore branchée au trading.", color = Pal.Mint, fontSize = 13.sp)
+                } else if (best != null && onApply != null) {
                     Button(
                         onClick = { onApply(best.params) },
                         shape = RoundedCornerShape(14.dp),
@@ -222,11 +244,11 @@ private fun ResultCard(r: BtTf, onApply: (com.calmbreakout.Profile) -> Unit) {
                         Spacer(Modifier.padding(horizontal = 6.dp))
                         Badge(if (res.validated) "Validé" else "Non validé", if (res.validated) Pal.Mint else Pal.Waking)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { onApply(res.params) }) { Text("Appliquer", color = Pal.Calm) }
+                        if (onApply != null) TextButton(onClick = { onApply(res.params) }) { Text("Appliquer", color = Pal.Calm) }
                     }
                     ParamsText(res)
-                    StatsText("Optimisation", res.inSample)
-                    StatsText("Validation", res.outSample)
+                    StatsText("Optimisation", res.inSample, unit)
+                    StatsText("Validation", res.outSample, unit)
                 }
             }
         }
@@ -235,52 +257,39 @@ private fun ResultCard(r: BtTf, onApply: (com.calmbreakout.Profile) -> Unit) {
 
 @Composable
 private fun ParamsText(r: BtResult) {
-    val p = r.params
-    Text(profileText(p), color = Pal.Muted, fontSize = 12.sp)
-}
-
-private fun profileText(p: com.calmbreakout.Profile): String {
-    fun opt(v: Double, unit: String, d: Int = 1) = if (v > 0) fmtNum(v, d) + unit else "off"
-    return "calme ≤ ${fmtNum(p.calmGapPct, 3)} % × ${p.calmBars} barres · entrée ≥ ${fmtNum(p.entryGapPct, 3)} % · " +
-        "repli ${fmtNum(p.exitDropPct, 3)} % · suivi du pic ${opt(p.trailPct, " %", 0)} · stop-loss ${opt(p.stopLossPct, " %", 2)} · " +
-        "break-even ${opt(p.breakEvenPct, " %")} · stop suiveur ${opt(p.priceTrailPct, " %")} · extension max ${opt(p.maxExtPct, " %")} · " +
-        "volume min ${opt(p.minVolRatio, "×")} · hausse confirmée ${if (p.confirmBars > 0) "${p.confirmBars} barres" else "off"} · " +
-        "clôture > ${if (p.breakHighBars > 0) "${p.breakHighBars} clôtures" else "off"}"
+    val ex = r.expl
+    Text(if (ex != null) describeExpl(ex) else describeProfile(r.params), color = Pal.Muted, fontSize = 12.sp)
 }
 
 @Composable
 private fun AnalysisCard(a: TokenAnalysis) {
+    val expl = a.strategy == "Explosion"
     AppCard {
-        Text("${a.symbol.removeSuffix("USDT")} /USDT · ${a.tf}", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("${a.symbol.removeSuffix("USDT")} /USDT · ${a.tf} · ${if (expl) "Explosion" else "EMA7/25"}", fontWeight = FontWeight.Bold, fontSize = 17.sp)
         Text("${a.bars} bougies (≈ ${fmtNum(a.days, 0)} jours)", color = Pal.Muted, fontSize = 12.sp)
         Spacer(Modifier.height(6.dp))
-        Text(profileText(a.params), color = Pal.Muted, fontSize = 12.sp)
+        Text(a.paramsText, color = Pal.Muted, fontSize = 12.sp)
         Spacer(Modifier.height(10.dp))
-        Text(
-            "${a.calmPhases} phase(s) de calme · écart EMA maximal ${fmtNum(a.maxGapPct, 2)} % · " +
-                "achats bloqués : ${a.blockedExt} par l'extension, ${a.blockedVol} par le volume, ${a.blockedConf} par la confirmation, ${a.blockedCool} par la pause",
-            fontSize = 13.sp
-        )
+        Text(a.summary, fontSize = 13.sp)
         Spacer(Modifier.height(8.dp))
         if (a.trades.isEmpty()) {
-            Text(
-                if (a.calmPhases == 0) "Aucune phase de calme détectée : élargissez « Écart de calme » ou réduisez le nombre de barres de calme."
-                else if (a.maxGapPct < a.params.entryGapPct) "L'écart n'a jamais atteint le seuil d'entrée : baissez « Écart d'entrée »."
-                else if (a.blockedExt + a.blockedVol + a.blockedConf + a.blockedCool > 0)
-                    "Le calme et la cassure existent, mais ${a.blockedExt + a.blockedVol + a.blockedConf + a.blockedCool} achat(s) ont été refusés par un filtre ou la pause (détail dans la liste ci-dessous)."
-                else "Aucun filtre ni la pause n'a refusé d'achat. Quand l'écart a franchi le seuil d'entrée, le signal n'était pas armé (calme interrompu, creux prolongé ou délai dépassé). La liste ci-dessous donne la raison pour chaque hausse.",
-                color = Pal.Waking, fontSize = 13.sp
-            )
+            Text(a.hint, color = Pal.Waking, fontSize = 13.sp)
         } else {
-            Text("Résultat cumulé : ${fmtSigned(a.totalNetPct, 2)} % net sur ${a.trades.size} trade(s)", color = pnlColor(a.totalNetPct), fontWeight = FontWeight.SemiBold)
+            Text(
+                "Résultat cumulé : ${fmtSigned(a.total, 2)} ${a.unit}${if (expl) " du capital (risque 1 % par trade)" else " net"} sur ${a.trades.size} trade(s)",
+                color = pnlColor(a.total), fontWeight = FontWeight.SemiBold
+            )
             a.trades.forEach { t ->
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("${fmtDate(t.entryT)} → ${fmtDate(t.exitT)}", fontSize = 13.sp)
-                    Text("${fmtSigned(t.netPct, 2)} %", color = pnlColor(t.netPct), fontWeight = FontWeight.Bold)
+                    Text(
+                        if (expl) "${fmtSigned(t.rMult, 1)} R" else "${fmtSigned(t.netPct, 2)} %",
+                        color = pnlColor(t.netPct), fontWeight = FontWeight.Bold
+                    )
                 }
                 Text(
-                    "${fmtPrice(t.entryP)} → ${fmtPrice(t.exitP)} · plus haut +${fmtNum(t.runUpPct, 1)} % · ${t.reason}",
+                    "${fmtPrice(t.entryP)} → ${fmtPrice(t.exitP)} (${fmtSigned(t.netPct, 1)} %) · plus haut +${fmtNum(t.runUpPct, 1)} % · ${t.reason}",
                     color = Pal.Muted, fontSize = 12.sp
                 )
             }
@@ -307,15 +316,15 @@ private fun AnalysisCard(a: TokenAnalysis) {
 }
 
 @Composable
-private fun StatsText(label: String, st: Stats) {
+private fun StatsText(label: String, st: Stats, unit: String = "%") {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, fontSize = 12.sp, color = Pal.Muted)
         if (st.trades == 0) {
             Text("aucun trade", fontSize = 12.sp, color = Pal.Muted)
         } else {
             Text(
-                "${st.trades} trades · ${fmtNum(st.winRate, 0)} % gagnants · moy. ${fmtSigned(st.avgPct, 2)} % · " +
-                    "total ${fmtSigned(st.totalPct, 1)} % · FP ${fmtNum(st.profitFactor, 2)} · DD ${fmtNum(st.maxDdPct, 1)} %",
+                "${st.trades} trades · ${fmtNum(st.winRate, 0)} % gagnants · moy. ${fmtSigned(st.avgPct, 2)} $unit · " +
+                    "total ${fmtSigned(st.totalPct, 1)} $unit · FP ${fmtNum(st.profitFactor, 2)} · DD ${fmtNum(st.maxDdPct, 1)} $unit",
                 fontSize = 12.sp, color = pnlColor(st.avgPct)
             )
         }

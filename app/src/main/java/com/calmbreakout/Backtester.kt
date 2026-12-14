@@ -24,8 +24,8 @@ import kotlin.math.sqrt
 
 private const val BK7 = 2.0 / 8.0
 private const val BK25 = 2.0 / 26.0
-private const val FEE_PCT = 0.10      // frais par côté (%)
-private const val SLIP = 0.0005       // glissement par côté (fraction)
+internal const val FEE_PCT = 0.10      // frais par côté (%)
+internal const val SLIP = 0.0005       // glissement par côté (fraction)
 private const val MIN_TRADES = 25     // en dessous, une combinaison n'est pas jugée
 private const val DIP = 3             // nb de bougies sous -seuil de calme avant de désarmer
 private val TF_MIN = mapOf("15m" to 15, "30m" to 30, "1h" to 60)
@@ -33,13 +33,33 @@ private val MOVE_PCT = mapOf("15m" to 4.5, "30m" to 6.0, "1h" to 8.0) // hausse 
 private const val MOVE_WINDOW = 12
 
 val UNIVERSE_MODES = listOf("Liquides", "Mouvementés", "Mixte")
+val STRATEGIES = listOf("EMA", "Explosion")
+
+private fun f2(x: Double, d: Int = 2) = String.format(java.util.Locale.US, "%." + d + "f", x)
+
+fun describeProfile(p: Profile): String {
+    fun opt(v: Double, unit: String, d: Int = 1) = if (v > 0) f2(v, d) + unit else "off"
+    return "calme ≤ ${f2(p.calmGapPct, 3)} % × ${p.calmBars} barres · entrée ≥ ${f2(p.entryGapPct, 3)} % · " +
+        "repli ${f2(p.exitDropPct, 3)} % · suivi du pic ${opt(p.trailPct, " %", 0)} · stop-loss ${opt(p.stopLossPct, " %", 2)} · " +
+        "break-even ${opt(p.breakEvenPct, " %")} · stop suiveur ${opt(p.priceTrailPct, " %")} · extension max ${opt(p.maxExtPct, " %")} · " +
+        "volume min ${opt(p.minVolRatio, "×")} · hausse confirmée ${if (p.confirmBars > 0) "${p.confirmBars} barres" else "off"} · " +
+        "clôture > ${if (p.breakHighBars > 0) "${p.breakHighBars} clôtures" else "off"}"
+}
+
+fun describeExpl(p: ExplProfile): String =
+    "compression ATR ≤ ${f2(p.compRatio)}× sa moyenne pendant ${p.calmBars} bougies · bougie ≥ ${f2(p.rangeMult, 1)}× ATR · " +
+        "volume ≥ ${if (p.volMin > 0) f2(p.volMin, 1) + "×" else "off"} · écart EMA ≥ ${f2(p.gapMin)} % · " +
+        "stop suiveur ${f2(p.trailMult, 1)}× ATR · temps ${if (p.timeStop > 0) "${p.timeStop} bougies" else "off"} · risque max ${f2(p.maxRiskPct, 0)} %"
 
 data class Stats(
     val trades: Int, val winRate: Double, val totalPct: Double,
     val avgPct: Double, val profitFactor: Double, val maxDdPct: Double,
 )
 
-data class BtResult(val params: Profile, val inSample: Stats, val outSample: Stats, val score: Double) {
+data class BtResult(
+    val params: Profile, val inSample: Stats, val outSample: Stats, val score: Double,
+    val expl: ExplProfile? = null,
+) {
     /** Validé = rentable aussi sur la période non vue pendant l'optimisation. */
     val validated: Boolean get() = outSample.trades >= 8 && outSample.avgPct > 0 && inSample.avgPct > 0
 }
@@ -47,23 +67,22 @@ data class BtResult(val params: Profile, val inSample: Stats, val outSample: Sta
 data class BtTf(
     val tf: String, val symbols: Int, val barsPerSymbol: Int, val days: Double,
     val baseline: BtResult, val top: List<BtResult>, val optimized: Boolean,
+    val strategy: String = "EMA",
 )
 
 /** Un trade simulé sur un jeton, avec le potentiel manqué ou capturé. */
 data class TradeDetail(
     val entryT: Long, val entryP: Double, val exitT: Long, val exitP: Double,
-    val netPct: Double, val runUpPct: Double, val reason: String,
+    val netPct: Double, val runUpPct: Double, val reason: String, val rMult: Double = 0.0,
 )
 
 /** Une hausse rapide repérée dans l'historique, prise ou non, avec la raison. */
 data class MissedMove(val t: Long, val runUpPct: Double, val taken: Boolean, val reason: String)
 
 data class TokenAnalysis(
-    val symbol: String, val tf: String, val bars: Int, val days: Double, val params: Profile,
-    val trades: List<TradeDetail>, val totalNetPct: Double,
-    val calmPhases: Int, val maxGapPct: Double,
-    val blockedExt: Int, val blockedVol: Int, val blockedConf: Int, val blockedCool: Int,
-    val moves: List<MissedMove>, val moveThresholdPct: Double,
+    val symbol: String, val tf: String, val strategy: String, val bars: Int, val days: Double,
+    val paramsText: String, val trades: List<TradeDetail>, val total: Double, val unit: String,
+    val summary: String, val hint: String, val moves: List<MissedMove>, val moveThresholdPct: Double,
 )
 
 data class BtUi(
@@ -75,12 +94,13 @@ data class BtUi(
     val error: String? = null,
 )
 
-private class SymData(
+internal class SymData(
     val sym: String, val t: LongArray, val o: DoubleArray, val h: DoubleArray, val l: DoubleArray,
     val c: DoubleArray, val gap: DoubleArray, val ext: DoubleArray, val vr: DoubleArray,
+    val atr: DoubleArray, val comp: DoubleArray,
 )
 
-private class Agg {
+internal class Agg {
     var n = 0
     var w = 0
     var sum = 0.0
@@ -93,14 +113,15 @@ private class Agg {
     }
 }
 
-private class Diag {
+internal class Diag {
     var armedEvents = 0
     var maxGap = 0.0
     var blockedExt = 0
     var blockedVol = 0
     var blockedConf = 0
     var blockedCool = 0
-    var blockArr = IntArray(0)   // 1 extension, 2 volume, 3 confirmation, 4 pause
+    var blockArr = IntArray(0)   // 1 extension, 2 volume, 3 confirmation, 4 pause, 5-8 : codes Explosion
+    val counts = IntArray(10)
     var armedArr = BooleanArray(0)
     var calmArr = IntArray(0)
     var inPosArr = BooleanArray(0)
@@ -129,12 +150,12 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         ui.update { it.copy(running = false, message = "Annulé") }
     }
 
-    fun start(tfs: List<String>, optimize: Boolean, depth: Int, nSymbols: Int, mode: String) {
+    fun start(tfs: List<String>, optimize: Boolean, depth: Int, nSymbols: Int, mode: String, strategy: String) {
         if (job?.isActive == true) return
         ui.update { it.copy(running = true, progress = 0f, message = "Préparation…", error = null) }
         job = scope.launch {
             try {
-                tfs.forEachIndexed { i, tf -> runTf(tf, optimize, depth, nSymbols, mode, i, tfs.size) }
+                tfs.forEachIndexed { i, tf -> runTf(tf, optimize, depth, nSymbols, mode, strategy, i, tfs.size) }
                 ui.update { it.copy(running = false, progress = 1f, message = "Terminé") }
             } catch (e: CancellationException) {
                 throw e
@@ -144,8 +165,10 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         }
     }
 
-    /** Rejoue la stratégie sur un seul jeton avec les seuils actuels de l'intervalle. */
-    fun analyze(symbolRaw: String, tf: String, depth: Int) {
+    private val lastExpl = HashMap<String, ExplProfile>()
+
+    /** Rejoue la stratégie choisie sur un seul jeton. */
+    fun analyze(symbolRaw: String, tf: String, depth: Int, strategy: String) {
         if (job?.isActive == true) return
         ui.update { it.copy(running = true, progress = 0.1f, message = "Téléchargement de l'historique…", error = null, analysis = null) }
         job = scope.launch {
@@ -155,23 +178,46 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 val sym = if (base.endsWith("USDT")) base else base + "USDT"
                 val rest = if (store.flow.value.realMarketData) Api.REAL_REST else Api.TEST_REST
                 val raw = api.history(rest, sym, tf, depth)
-                require(raw.c.size >= 100) { "Historique insuffisant pour $sym en $tf" }
+                require(raw.c.size >= 200) { "Historique insuffisant pour $sym en $tf" }
                 ui.update { it.copy(progress = 0.7f, message = "Simulation…") }
 
                 val tfMin = TF_MIN[tf] ?: 15
                 val d = toSym(sym, raw)
-                val p = store.profileFor(tf)
                 val agg = Agg()
                 val other = Agg()
                 val det = ArrayList<TradeDetail>()
                 val diag = Diag()
-                simulate(listOf(d), p, tfMin, Long.MAX_VALUE, agg, other, null, det, diag)
                 val thr = MOVE_PCT[tf] ?: 5.0
-                val res = TokenAnalysis(
-                    sym, tf, raw.c.size, raw.c.size * tfMin / 1440.0, p, det, agg.sum,
-                    diag.armedEvents, diag.maxGap, diag.blockedExt, diag.blockedVol, diag.blockedConf, diag.blockedCool,
-                    findMoves(d, det, diag, p, thr), thr
-                )
+                val res: TokenAnalysis
+                if (strategy == "Explosion") {
+                    val p = lastExpl[tf] ?: ExplProfile.default()
+                    simulateExpl(listOf(d), p, tfMin, Long.MAX_VALUE, agg, other, null, det, diag)
+                    val c = diag.counts
+                    val summary = "${diag.armedEvents} phase(s) de compression · cassures candidates refusées : clôture faible ${c[5]}, " +
+                        "volume ${c[2]}, écart EMA ${c[6]}, risque trop grand ${c[7]}, risque trop petit ${c[8]}"
+                    val hint = if (diag.armedEvents == 0) "Aucune compression de volatilité détectée : essayez un ratio de compression plus élevé ou moins de bougies."
+                    else "La compression existe, mais aucune bougie de cassure n'a rempli toutes les conditions : voir les raisons ci-dessous."
+                    res = TokenAnalysis(
+                        sym, tf, strategy, raw.c.size, raw.c.size * tfMin / 1440.0, describeExpl(p), det, agg.sum, "R",
+                        summary, hint, findMovesExpl(d, det, diag, p, thr, tfMin), thr
+                    )
+                } else {
+                    val p = store.profileFor(tf)
+                    simulate(listOf(d), p, tfMin, Long.MAX_VALUE, agg, other, null, det, diag)
+                    val blocked = diag.blockedExt + diag.blockedVol + diag.blockedConf + diag.blockedCool
+                    val summary = "${diag.armedEvents} phase(s) de calme · écart EMA maximal ${fmtPct(diag.maxGap)} · achats bloqués : " +
+                        "${diag.blockedExt} par l'extension, ${diag.blockedVol} par le volume, ${diag.blockedConf} par la confirmation, ${diag.blockedCool} par la pause"
+                    val hint = when {
+                        diag.armedEvents == 0 -> "Aucune phase de calme détectée : élargissez « Écart de calme » ou réduisez le nombre de barres de calme."
+                        diag.maxGap < p.entryGapPct -> "L'écart n'a jamais atteint le seuil d'entrée : baissez « Écart d'entrée »."
+                        blocked > 0 -> "Le calme et la cassure existent, mais $blocked achat(s) ont été refusés par un filtre ou la pause (détail ci-dessous)."
+                        else -> "Aucun filtre ni la pause n'a refusé d'achat. Quand l'écart a franchi le seuil d'entrée, le signal n'était pas armé (calme interrompu, creux prolongé ou délai dépassé)."
+                    }
+                    res = TokenAnalysis(
+                        sym, tf, strategy, raw.c.size, raw.c.size * tfMin / 1440.0, describeProfile(p), det, agg.sum, "%",
+                        summary, hint, findMoves(d, det, diag, p, thr), thr
+                    )
+                }
                 ui.update { it.copy(running = false, progress = 1f, message = "Analyse de $sym terminée", analysis = res) }
             } catch (e: CancellationException) {
                 throw e
@@ -179,6 +225,62 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 ui.update { it.copy(running = false, error = e.message ?: "Erreur inconnue") }
             }
         }
+    }
+
+    /** Hausses rapides (stratégie Explosion) : raison précise pour chaque mouvement pris ou manqué. */
+    private fun findMovesExpl(d: SymData, trades: List<TradeDetail>, diag: Diag, p: ExplProfile, thr: Double, tfMin: Int): List<MissedMove> {
+        val out = ArrayList<MissedMove>()
+        val n = d.c.size
+        val riskCap = p.maxRiskPct * sqrt(tfMin / 60.0)
+        var i = 120
+        while (i < n - MOVE_WINDOW) {
+            var hi = d.c[i]
+            for (k in i + 1..i + MOVE_WINDOW) if (d.h[k] > hi) hi = d.h[k]
+            val up = (hi / d.c[i] - 1.0) * 100.0
+            if (up >= thr) {
+                val t0 = d.t[i]
+                val t1 = d.t[i + MOVE_WINDOW]
+                val taken = trades.firstOrNull { it.entryT in t0..t1 }
+                val reason: String
+                if (taken != null) {
+                    reason = "Trade pris : ${f2(taken.rMult, 1)} R (${fmtPct(taken.netPct)} net)"
+                } else if (diag.inPosArr[i]) {
+                    reason = "Position déjà ouverte"
+                } else {
+                    val last = minOf(n - 1, i + 3)
+                    var code = 0
+                    var at = i
+                    var armedAny = false
+                    var bestMult = 0.0
+                    for (k in i..last) {
+                        if (diag.armedArr[k]) armedAny = true
+                        val m = if (d.atr[k - 1] > 0) (d.h[k] - d.l[k]) / d.atr[k - 1] else 0.0
+                        if (m > bestMult) bestMult = m
+                        if (code == 0 && diag.blockArr[k] != 0) { code = diag.blockArr[k]; at = k }
+                    }
+                    var calmMax = 0
+                    var minComp = 1e9
+                    for (k in max(0, i - 12)..i) {
+                        if (diag.calmArr[k] > calmMax) calmMax = diag.calmArr[k]
+                        if (d.comp[k] < minComp) minComp = d.comp[k]
+                    }
+                    reason = when {
+                        code == 5 -> "Bougie de cassure à clôture faible (grosse mèche haute)"
+                        code == 2 -> "Volume insuffisant : ${f2(d.vr[at], 1)}× la moyenne (min ${f2(p.volMin, 1)}×)"
+                        code == 6 -> "Écart EMA7/EMA25 insuffisant ou non croissant (${fmtPct(d.gap[at])}, min ${fmtPct(p.gapMin)})"
+                        code == 7 -> "Risque trop grand : stop à ${fmtPct((d.o[at + 1] - d.l[at] * 0.999) / d.o[at + 1] * 100.0)} sous l'entrée (max ${fmtPct(riskCap)})"
+                        code == 8 -> "Risque trop petit : stop trop proche de l'entrée"
+                        !armedAny -> "Pas de compression juste avant : ATR/ATR moyen minimal ${f2(minComp)} (max ${f2(p.compRatio)}), compression max $calmMax/${p.calmBars} bougies"
+                        else -> "Compression présente, mais amplitude de la bougie seulement ${f2(bestMult, 1)}× l'ATR (min ${f2(p.rangeMult, 1)}×)"
+                    }
+                }
+                out.add(MissedMove(d.t[i + 1], up, taken != null, reason))
+                i += MOVE_WINDOW + 6
+            } else {
+                i++
+            }
+        }
+        return out
     }
 
     /** Repère les hausses rapides et explique pourquoi chacune a été prise ou ratée. */
@@ -246,7 +348,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     private fun fmtPct(x: Double) = String.format(java.util.Locale.US, "%.2f %%", x)
 
     // ---------- Orchestration ----------
-    private suspend fun runTf(tf: String, optimize: Boolean, depth: Int, nSym: Int, mode: String, idx: Int, count: Int) {
+    private suspend fun runTf(tf: String, optimize: Boolean, depth: Int, nSym: Int, mode: String, strategy: String, idx: Int, count: Int) {
         val tfMin = TF_MIN[tf] ?: 15
         fun rep(base: Float, span: Float, frac: Float, msg: String) {
             ui.update { it.copy(progress = ((idx + base + span * frac) / count).coerceIn(0f, 1f), message = "$tf · $msg") }
@@ -260,6 +362,11 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         val bars = data.map { it.c.size }.average().toInt()
         val days = bars * tfMin / 1440.0
 
+        if (strategy == "Explosion") {
+            runExpl(tf, optimize, data, tfMin, split, bars, days, idx, count)
+            return
+        }
+
         rep(0.30f, 0.05f, 1f, "Test des seuils actuels…")
         val baseline = detailed(data, store.profileFor(tf), tfMin, split)
         if (!optimize) {
@@ -268,9 +375,8 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         }
 
         val grid = grid(tf)
-        val coarse = evaluateAll(data, grid, tfMin, split) { f ->
-            rep(0.35f, 0.30f, f, "Grille : ${(f * 100).toInt()} % (${grid.size} combinaisons)")
-        }
+        val sim = { p: Profile, a: Agg, b: Agg -> simulate(data, p, tfMin, split, a, b, null) }
+        val coarse = evaluateAll(grid, { f -> rep(0.35f, 0.30f, f, "Grille : ${(f * 100).toInt()} % (${grid.size} combinaisons)") }, sim)
         fun topSeeds(vararg lists: List<Pair<Profile, Double>>): List<Profile> =
             lists.flatMap { it }.filter { it.second > -500 }.sortedByDescending { it.second }
                 .distinctBy { it.first }.take(3).map { it.first }
@@ -278,19 +384,19 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         val fine = topSeeds(coarse).let { seeds ->
             if (seeds.isEmpty()) emptyList<Pair<Profile, Double>>() else {
                 val nb = seeds.flatMap { neighbors(it) }.distinct()
-                evaluateAll(data, nb, tfMin, split) { f -> rep(0.65f, 0.15f, f, "Affinage : ${(f * 100).toInt()} %") }
+                evaluateAll(nb, { f -> rep(0.65f, 0.15f, f, "Affinage : ${(f * 100).toInt()} %") }, sim)
             }
         }
         val exits = topSeeds(coarse, fine).let { seeds ->
             if (seeds.isEmpty()) emptyList<Pair<Profile, Double>>() else {
                 val ex = seeds.flatMap { exitVariants(it, tf) }.distinct()
-                evaluateAll(data, ex, tfMin, split) { f -> rep(0.80f, 0.07f, f, "Sorties : ${(f * 100).toInt()} %") }
+                evaluateAll(ex, { f -> rep(0.80f, 0.07f, f, "Sorties : ${(f * 100).toInt()} %") }, sim)
             }
         }
         val filters = topSeeds(coarse, fine, exits).let { seeds ->
             if (seeds.isEmpty()) emptyList<Pair<Profile, Double>>() else {
                 val fl = seeds.flatMap { filterVariants(it, tf) }.distinct()
-                evaluateAll(data, fl, tfMin, split) { f -> rep(0.87f, 0.08f, f, "Filtres : ${(f * 100).toInt()} %") }
+                evaluateAll(fl, { f -> rep(0.87f, 0.08f, f, "Filtres : ${(f * 100).toInt()} %") }, sim)
             }
         }
         val best = (coarse + fine + exits + filters).filter { it.second > -500 }
@@ -301,7 +407,44 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         publish(BtTf(tf, data.size, bars, days, baseline, top, true))
     }
 
-    private fun publish(r: BtTf) = ui.update { it.copy(results = it.results + (r.tf to r)) }
+    private suspend fun runExpl(
+        tf: String, optimize: Boolean, data: List<SymData>, tfMin: Int, split: Long,
+        bars: Int, days: Double, idx: Int, count: Int,
+    ) {
+        fun rep(base: Float, span: Float, frac: Float, msg: String) {
+            ui.update { it.copy(progress = ((idx + base + span * frac) / count).coerceIn(0f, 1f), message = "$tf · Explosion · $msg") }
+        }
+        rep(0.30f, 0.05f, 1f, "Test des réglages par défaut…")
+        val baseline = detailedExpl(data, ExplProfile.default(), tfMin, split)
+        if (!optimize) {
+            publish(BtTf(tf, data.size, bars, days, baseline, emptyList(), false, "Explosion"))
+            return
+        }
+        val sim = { p: ExplProfile, a: Agg, b: Agg -> simulateExpl(data, p, tfMin, split, a, b, null) }
+        val grid = explGrid()
+        val coarse = evaluateAll(grid, { f -> rep(0.35f, 0.40f, f, "Grille : ${(f * 100).toInt()} % (${grid.size} combinaisons)") }, sim)
+        val seeds = coarse.filter { it.second > -500 }.sortedByDescending { it.second }.take(3).map { it.first }
+        val fine = if (seeds.isEmpty()) emptyList<Pair<ExplProfile, Double>>() else {
+            val nb = seeds.flatMap { explNeighbors(it) }.distinct()
+            evaluateAll(nb, { f -> rep(0.75f, 0.20f, f, "Affinage : ${(f * 100).toInt()} %") }, sim)
+        }
+        val best = (coarse + fine).filter { it.second > -500 }.distinctBy { it.first }.sortedByDescending { it.second }.take(8)
+        rep(0.95f, 0.05f, 1f, "Calcul des statistiques…")
+        val top = best.map { detailedExpl(data, it.first, tfMin, split) }
+        top.firstOrNull { it.validated }?.expl?.let { lastExpl[tf] = it }
+        publish(BtTf(tf, data.size, bars, days, baseline, top, true, "Explosion"))
+    }
+
+    private fun detailedExpl(data: List<SymData>, p: ExplProfile, tfMin: Int, split: Long): BtResult {
+        val a = Agg()
+        val b = Agg()
+        val rec = ArrayList<DoubleArray>()
+        simulateExpl(data, p, tfMin, split, a, b, rec)
+        return BtResult(Profiles.defaults(if (tfMin >= 60) "1h" else if (tfMin >= 30) "30m" else "15m"),
+            stats(a, drawdown(rec, 0.0)), stats(b, drawdown(rec, 1.0)), score(a), p)
+    }
+
+    private fun publish(r: BtTf) = ui.update { it.copy(results = it.results + ("${r.strategy}|${r.tf}" to r)) }
 
     // ---------- Données ----------
     private suspend fun fetchHistory(rest: String, sym: String, tf: String, depth: Int): RawBars? = try {
@@ -386,7 +529,26 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 vr[i] = if (avg > 0) r.v[i] / avg else 0.0
             }
         }
-        return SymData(sym, r.t, r.o, r.h, r.l, r.c, gap, ext, vr)
+        // ATR(14) et rapport de compression ATR / moyenne des 100 dernières valeurs
+        val atr = DoubleArray(n)
+        val comp = DoubleArray(n) { 9.9 }
+        val tr = DoubleArray(n)
+        for (i in 0 until n) {
+            tr[i] = if (i == 0) r.h[0] - r.l[0] else maxOf(r.h[i] - r.l[i], abs(r.h[i] - r.c[i - 1]), abs(r.l[i] - r.c[i - 1]))
+        }
+        var s14 = 0.0
+        for (i in 0 until n) {
+            s14 += tr[i]
+            if (i >= 14) s14 -= tr[i - 14]
+            atr[i] = if (i >= 13) s14 / 14.0 else tr[i]
+        }
+        var s100 = 0.0
+        for (i in 0 until n) {
+            s100 += atr[i]
+            if (i >= 100) s100 -= atr[i - 100]
+            if (i >= 113 && s100 > 0) comp[i] = atr[i] / (s100 / 100.0)
+        }
+        return SymData(sym, r.t, r.o, r.h, r.l, r.c, gap, ext, vr, atr, comp)
     }
 
     // ---------- Simulation (mêmes règles que Engine.manage) ----------
@@ -555,10 +717,10 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     }
 
     // ---------- Optimisation ----------
-    private suspend fun evaluateAll(
-        data: List<SymData>, combos: List<Profile>, tfMin: Int, split: Long, onProgress: (Float) -> Unit,
-    ): List<Pair<Profile, Double>> = coroutineScope {
-        if (combos.isEmpty()) return@coroutineScope emptyList<Pair<Profile, Double>>()
+    private suspend fun <T> evaluateAll(
+        combos: List<T>, onProgress: (Float) -> Unit, run: (T, Agg, Agg) -> Unit,
+    ): List<Pair<T, Double>> = coroutineScope {
+        if (combos.isEmpty()) return@coroutineScope emptyList<Pair<T, Double>>()
         val done = AtomicInteger(0)
         val total = combos.size
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
@@ -569,7 +731,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                     currentCoroutineContext().ensureActive()
                     val a = Agg()
                     val b = Agg()
-                    simulate(data, p, tfMin, split, a, b, null)
+                    run(p, a, b)
                     val c = done.incrementAndGet()
                     if (c % 20 == 0) onProgress(c.toFloat() / total)
                     p to score(a)

@@ -36,6 +36,11 @@ trades, le potentiel (plus haut atteint) et les raisons d'un éventuel achat man
 - Confirmation optionnelle : écart croissant sur N bougies, clôture au-dessus des N précédentes.
 - Backtest : historique jusqu'à 10 000 bougies, sélection « Liquides / Mouvementés / Mixte », liste des hausses rapides prises ou manquées.
 
+## Stratégie « Explosion » (en test)
+Onglet Backtest > Stratégie > Explosion : compression de volatilité (ATR faible), puis grosse bougie verte à fort volume qui clôture
+près de son plus haut, confirmée par l'écart EMA7/EMA25. Stop sous la bougie, risque fixe de 1 % du capital, stop suiveur sur l'ATR.
+Les résultats sont en R. Elle n'est pas branchée au trading réel tant qu'elle n'est pas validée sur vos données.
+
 ## Stratégie
 - Écart = (EMA7 − EMA25) / EMA25 × 100.
 - Calme : |écart| ≤ seuil pendant N bougies. Le jeton est alors « armé ».
