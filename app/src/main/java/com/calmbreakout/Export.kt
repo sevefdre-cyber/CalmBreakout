@@ -10,9 +10,9 @@ import java.util.TimeZone
 /** Exports du backtest et de l'optimisation, pour analyse dans un tableur ou par script. Dates en UTC. */
 
 private fun q(s: String) = "\"" + s.replace("\"", "\"\"") + "\""
-private fun n(x: Double, d: Int = 4) = String.format(Locale.US, "%." + d + "f", x)
+internal fun n(x: Double, d: Int = 4) = String.format(Locale.US, "%." + d + "f", x)
 
-private fun iso(ms: Long): String {
+internal fun iso(ms: Long): String {
     val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm'Z'", Locale.US)
     f.timeZone = TimeZone.getTimeZone("UTC")
     return f.format(Date(ms))

@@ -99,6 +99,9 @@ fun BacktestScreen(pad: PaddingValues) {
         val tg = tradesTarget
         writeTo(uri, if (tg == null) null else bt.tradesCsv(tg.first, tg.second, tg.third), true)
     }
+    val expHistory = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        writeTo(uri, bt.ui.value.historyCsv, true)
+    }
     val expAnalysis = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         val an = bt.ui.value.analysis
         writeTo(uri, if (an == null) null else analysisCsv(an), true)
@@ -175,6 +178,25 @@ fun BacktestScreen(pad: PaddingValues) {
                         enabled = !ui.running && token.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Analyser $token en $tf") }
+                    OutlinedButton(
+                        onClick = { bt.prepareHistory(token, tf, depth) },
+                        enabled = !ui.running && token.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Préparer l'historique de $token en $tf (CSV)") }
+                    if (ui.historyCsv != null) {
+                        Text("Historique prêt : ${ui.historyInfo}", color = Pal.Mint, fontSize = 13.sp)
+                        Button(
+                            onClick = { expHistory.launch("historique_${token}_${tf}_${stamp()}.csv") },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Pal.Mint, contentColor = Color(0xFF00281D)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Enregistrer l'historique (CSV)", fontWeight = FontWeight.Bold) }
+                        Text(
+                            "Bougies, EMA7/25, écart, ATR, compression, volume, extension, durée de calme, et repères ENTREE/SORTIE de la dernière analyse. " +
+                                "Les colonnes hausse_max_12b et perte_max_12b regardent l'avenir : elles servent à étudier, pas à trader.",
+                            color = Pal.Muted, fontSize = 12.sp
+                        )
+                    }
                 }
             }
         }

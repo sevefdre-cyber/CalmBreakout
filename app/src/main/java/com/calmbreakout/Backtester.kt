@@ -95,6 +95,8 @@ data class BtUi(
     val results: Map<String, BtTf> = emptyMap(),
     val analysis: TokenAnalysis? = null,
     val study: Map<String, List<CalmBucket>> = emptyMap(),
+    val historyCsv: String? = null,
+    val historyInfo: String = "",
     val error: String? = null,
 )
 
@@ -199,6 +201,93 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     }
 
     private val lastExpl = HashMap<String, ExplProfile>()
+
+    /** Télécharge l'historique d'un jeton et prépare un CSV (bougies + indicateurs + repères de l'analyse) pour l'étudier hors de l'app. */
+    fun prepareHistory(symbolRaw: String, tf: String, depth: Int) {
+        if (job?.isActive == true) return
+        ui.update { it.copy(running = true, progress = 0.1f, message = "Téléchargement de l'historique…", error = null, historyCsv = null) }
+        job = scope.launch {
+            try {
+                val base = symbolRaw.trim().uppercase().replace("/", "")
+                require(base.isNotEmpty()) { "Saisissez un jeton (ex. INIT)" }
+                val sym = if (base.endsWith("USDT")) base else base + "USDT"
+                val rest = if (store.flow.value.realMarketData) Api.REAL_REST else Api.TEST_REST
+                val raw = api.history(rest, sym, tf, depth)
+                require(raw.c.size >= 50) { "Historique insuffisant pour $sym en $tf" }
+                ui.update { it.copy(progress = 0.7f, message = "Calcul des indicateurs…") }
+                val csv = historyCsv(sym, tf, raw)
+                ui.update {
+                    it.copy(
+                        running = false, progress = 1f, message = "Historique de $sym prêt",
+                        historyCsv = csv, historyInfo = "$sym · $tf · ${raw.c.size} bougies (≈ ${f2(raw.c.size * (TF_MIN[tf] ?: 15) / 1440.0, 0)} jours)"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ui.update { it.copy(running = false, error = e.message ?: "Erreur inconnue") }
+            }
+        }
+    }
+
+    private fun historyCsv(sym: String, tf: String, raw: RawBars): String {
+        val tfMin = TF_MIN[tf] ?: 15
+        val d = toSym(sym, raw)
+        val n = raw.c.size
+        val e7 = DoubleArray(n)
+        val e25 = DoubleArray(n)
+        var a = raw.c[0]
+        var b = raw.c[0]
+        for (i in 0 until n) {
+            if (i > 0) {
+                a = raw.c[i] * BK7 + a * (1 - BK7)
+                b = raw.c[i] * BK25 + b * (1 - BK25)
+            }
+            e7[i] = a
+            e25[i] = b
+        }
+        val calmThr = store.profileFor(tf).calmGapPct
+        val marks = HashMap<Long, String>()
+        ui.value.analysis?.takeIf { it.symbol == sym && it.tf == tf }?.trades?.forEach {
+            marks[it.entryT] = "ENTREE"
+            marks[it.exitT] = (marks[it.exitT]?.let { m -> "$m+" } ?: "") + "SORTIE"
+        }
+        val sb = StringBuilder(
+            "ouverture_utc,open,high,low,close,volume,ema7,ema25,ecart_ema_pct,atr14,atr_pct,compression_atr,volume_ratio," +
+                "extension_pct,amplitude_atr,calme_ema_barres,calme_ema_heures,compression_barres,compression_heures," +
+                "hausse_max_12b_pct,perte_max_12b_pct,marqueur\n"
+        )
+        var cs = 0
+        var ks = 0
+        for (i in 0 until n) {
+            cs = if (abs(d.gap[i]) <= calmThr) cs + 1 else 0
+            ks = if (d.comp[i] <= 0.7) ks + 1 else 0
+            var up = ""
+            var dn = ""
+            if (i + MOVE_WINDOW < n) {
+                var hi = raw.c[i]
+                var lo = raw.c[i]
+                for (k in i + 1..i + MOVE_WINDOW) {
+                    if (raw.h[k] > hi) hi = raw.h[k]
+                    if (raw.l[k] < lo) lo = raw.l[k]
+                }
+                up = n((hi / raw.c[i] - 1.0) * 100.0, 2)
+                dn = n((lo / raw.c[i] - 1.0) * 100.0, 2)
+            }
+            val ampl = if (i >= 1 && d.atr[i - 1] > 0) n((raw.h[i] - raw.l[i]) / d.atr[i - 1], 2) else ""
+            sb.append(iso(raw.t[i])).append(',')
+                .append(n(raw.o[i], 8)).append(',').append(n(raw.h[i], 8)).append(',').append(n(raw.l[i], 8)).append(',')
+                .append(n(raw.c[i], 8)).append(',').append(n(raw.v[i], 2)).append(',')
+                .append(n(e7[i], 8)).append(',').append(n(e25[i], 8)).append(',').append(n(d.gap[i], 3)).append(',')
+                .append(n(d.atr[i], 8)).append(',').append(n(d.atr[i] / raw.c[i] * 100.0, 3)).append(',')
+                .append(if (d.comp[i] >= 9.9) "" else n(d.comp[i], 3)).append(',').append(n(d.vr[i], 2)).append(',')
+                .append(n(d.ext[i], 2)).append(',').append(ampl).append(',')
+                .append(cs).append(',').append(n(cs * tfMin / 60.0, 1)).append(',')
+                .append(ks).append(',').append(n(ks * tfMin / 60.0, 1)).append(',')
+                .append(up).append(',').append(dn).append(',').append(marks[raw.t[i]] ?: "").append('\n')
+        }
+        return sb.toString()
+    }
 
     /** Regroupe les trades du réglage actuel (durée de calme minimale abaissée) par durée de calme avant la cassure. */
     fun calmStudy(strategy: String, tf: String) {
