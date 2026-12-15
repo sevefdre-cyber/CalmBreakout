@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.calmbreakout.BtResult
 import com.calmbreakout.BtTf
+import com.calmbreakout.CalmBucket
+import com.calmbreakout.tfMinutes
 import com.calmbreakout.TokenAnalysis
 import com.calmbreakout.Stats
 import com.calmbreakout.TIMEFRAMES
@@ -211,7 +213,9 @@ fun BacktestScreen(pad: PaddingValues) {
                             { rank ->
                                 tradesTarget = Triple(sName, k, rank)
                                 expTrades.launch("backtest_trades_${sName}_${k}_r${rank}_${stamp()}.csv")
-                            }
+                            },
+                            ui.study["$sName|$k"],
+                            { bt.calmStudy(sName, k) }
                         )
                     }
                 }
@@ -272,7 +276,10 @@ private fun <T> Choice(title: String, options: List<T>, selected: T, label: (T) 
 }
 
 @Composable
-private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?, onExportTrades: (Int) -> Unit) {
+private fun ResultCard(
+    r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?, onExportTrades: (Int) -> Unit,
+    study: List<CalmBucket>?, onStudy: () -> Unit,
+) {
     val unit = if (r.strategy == "Explosion") "R" else "%"
     AppCard {
         Text("${r.tf} · ${if (r.strategy == "EMA") "EMA7/25" else "Explosion"} · ${r.symbols} jetons", fontWeight = FontWeight.Bold, fontSize = 17.sp)
@@ -280,10 +287,28 @@ private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?, 
         Spacer(Modifier.height(10.dp))
 
         Text(if (r.strategy == "EMA") "Seuils actuels" else "Réglages par défaut", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-        ParamsText(r.baseline)
+        ParamsText(r.baseline, r.tf)
         StatsText("Période d'optimisation", r.baseline.inSample, unit)
         StatsText("Période de validation", r.baseline.outSample, unit)
         TextButton(onClick = { onExportTrades(0) }) { Text("Exporter les trades (CSV)", color = Pal.Calm) }
+        TextButton(onClick = onStudy) { Text("Étudier la durée de calme", color = Pal.Calm) }
+        if (study != null) {
+            Text("Résultats selon la durée de calme avant la cassure (${if (unit == "R") "en R" else "en % net par trade"})", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            study.forEach { b ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(b.label, fontSize = 12.sp, color = Pal.Muted)
+                    if (b.trades == 0) {
+                        Text("aucun trade", fontSize = 12.sp, color = Pal.Muted)
+                    } else {
+                        Text(
+                            "${b.trades} trades · ${fmtNum(b.winPct, 0)} % gagnants · moy. ${fmtSigned(b.avg, 2)} · total ${fmtSigned(b.total, 1)}",
+                            fontSize = 12.sp, color = pnlColor(b.avg)
+                        )
+                    }
+                }
+            }
+            Text("Si la moyenne monte avec la durée, exiger un calme plus long filtre les trades perdants.", color = Pal.Muted, fontSize = 12.sp)
+        }
 
         if (r.optimized) {
             Spacer(Modifier.height(12.dp))
@@ -320,7 +345,7 @@ private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?, 
                         TextButton(onClick = { onExportTrades(i + 1) }) { Text("Trades CSV", color = Pal.Muted) }
                         if (onApply != null) TextButton(onClick = { onApply(res.params) }) { Text("Appliquer", color = Pal.Calm) }
                     }
-                    ParamsText(res)
+                    ParamsText(res, r.tf)
                     StatsText("Optimisation", res.inSample, unit)
                     StatsText("Validation", res.outSample, unit)
                 }
@@ -330,9 +355,10 @@ private fun ResultCard(r: BtTf, onApply: ((com.calmbreakout.Profile) -> Unit)?, 
 }
 
 @Composable
-private fun ParamsText(r: BtResult) {
+private fun ParamsText(r: BtResult, tf: String) {
     val ex = r.expl
-    Text(if (ex != null) describeExpl(ex) else describeProfile(r.params), color = Pal.Muted, fontSize = 12.sp)
+    val m = tfMinutes(tf)
+    Text(if (ex != null) describeExpl(ex, m) else describeProfile(r.params, m), color = Pal.Muted, fontSize = 12.sp)
 }
 
 @Composable
@@ -363,7 +389,7 @@ private fun AnalysisCard(a: TokenAnalysis) {
                     )
                 }
                 Text(
-                    "${fmtPrice(t.entryP)} → ${fmtPrice(t.exitP)} (${fmtSigned(t.netPct, 1)} %) · plus haut +${fmtNum(t.runUpPct, 1)} % · ${t.reason}",
+                    "${fmtPrice(t.entryP)} → ${fmtPrice(t.exitP)} (${fmtSigned(t.netPct, 1)} %) · plus haut +${fmtNum(t.runUpPct, 1)} % · ${t.reason} · calme avant : ${fmtNum(t.calmLen * tfMinutes(a.tf) / 60.0, 0)} h",
                     color = Pal.Muted, fontSize = 12.sp
                 )
             }

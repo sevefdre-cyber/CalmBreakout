@@ -22,7 +22,7 @@ fun orderedResults(m: Map<String, BtTf>): List<BtTf> =
     STRATEGIES.flatMap { s -> TIMEFRAMES.mapNotNull { tf -> m["$s|$tf"] } }
 
 private val RESULT_HEADER = listOf(
-    "strategie", "intervalle", "jetons", "bougies_par_jeton", "jours", "rang", "valide", "unite",
+    "strategie", "intervalle", "jetons", "bougies_par_jeton", "jours", "rang", "valide", "unite", "calme_heures",
     "ema_calme_pct", "ema_calme_barres", "ema_entree_pct", "ema_repli_pct", "ema_suivi_pic_pct", "ema_stop_loss_pct",
     "ema_break_even_pct", "ema_stop_suiveur_pct", "ema_extension_max_pct", "ema_volume_min", "ema_hausse_confirmee", "ema_cloture_sup",
     "expl_compression", "expl_calme_bougies", "expl_amplitude_atr", "expl_volume_min", "expl_ecart_ema_min",
@@ -38,9 +38,10 @@ private fun statsCols(s: Stats) = listOf(
 private fun resultRow(r: BtTf, res: BtResult, rank: Int): String {
     val unit = if (r.strategy == "Explosion") "R" else "%"
     val cols = ArrayList<String>()
-    cols += listOf(r.strategy, r.tf, r.symbols.toString(), r.barsPerSymbol.toString(), n(r.days, 1), rank.toString(), if (res.validated) "oui" else "non", unit)
     val p = res.params
     val e = res.expl
+    val calmH = (e?.calmBars ?: p.calmBars) * tfMinutes(r.tf) / 60.0
+    cols += listOf(r.strategy, r.tf, r.symbols.toString(), r.barsPerSymbol.toString(), n(r.days, 1), rank.toString(), if (res.validated) "oui" else "non", unit, n(calmH, 1))
     if (e == null) {
         cols += listOf(
             n(p.calmGapPct, 3), p.calmBars.toString(), n(p.entryGapPct, 3), n(p.exitDropPct, 3), n(p.trailPct, 0), n(p.stopLossPct, 2),
@@ -120,29 +121,31 @@ fun resultsJson(m: Map<String, BtTf>): String {
 }
 
 /** Trades simulés (tous jetons) pour un réglage donné. */
-fun tradesToCsv(strategy: String, trades: List<TradeDetail>, split: Long): String {
-    val sb = StringBuilder("symbole,ouverture,cloture,prix_entree,prix_sortie,net_pct,r,plus_haut_pct,raison,periode\n")
+fun tradesToCsv(strategy: String, trades: List<TradeDetail>, split: Long, tfMin: Int): String {
+    val sb = StringBuilder("symbole,ouverture,cloture,prix_entree,prix_sortie,net_pct,r,plus_haut_pct,raison,periode,calme_barres,calme_heures\n")
     for (t in trades.sortedBy { it.entryT }) {
         sb.append(t.symbol).append(',').append(iso(t.entryT)).append(',').append(iso(t.exitT)).append(',')
             .append(n(t.entryP, 8)).append(',').append(n(t.exitP, 8)).append(',').append(n(t.netPct, 3)).append(',')
             .append(if (strategy == "Explosion") n(t.rMult, 3) else "").append(',').append(n(t.runUpPct, 2)).append(',')
-            .append(q(t.reason)).append(',').append(if (t.entryT >= split) "validation" else "optimisation").append('\n')
+            .append(q(t.reason)).append(',').append(if (t.entryT >= split) "validation" else "optimisation").append(',')
+            .append(t.calmLen).append(',').append(n(t.calmLen * tfMin / 60.0, 1)).append('\n')
     }
     return sb.toString()
 }
 
 /** Analyse d'un jeton : trades puis hausses rapides, dans un seul fichier. */
 fun analysisCsv(a: TokenAnalysis): String {
-    val sb = StringBuilder("type,jeton,debut,fin,prix_entree,prix_sortie,net_pct,r,plus_haut_pct,pris,detail\n")
+    val sb = StringBuilder("type,jeton,debut,fin,prix_entree,prix_sortie,net_pct,r,plus_haut_pct,pris,detail,calme_heures\n")
+    val mins = tfMinutes(a.tf)
     for (t in a.trades) {
         sb.append("trade,").append(a.symbol).append(',').append(iso(t.entryT)).append(',').append(iso(t.exitT)).append(',')
             .append(n(t.entryP, 8)).append(',').append(n(t.exitP, 8)).append(',').append(n(t.netPct, 3)).append(',')
             .append(if (a.strategy == "Explosion") n(t.rMult, 3) else "").append(',').append(n(t.runUpPct, 2)).append(",oui,")
-            .append(q(t.reason)).append('\n')
+            .append(q(t.reason)).append(',').append(n(t.calmLen * mins / 60.0, 1)).append('\n')
     }
     for (m in a.moves) {
         sb.append("hausse,").append(a.symbol).append(',').append(iso(m.t)).append(",,,,,,").append(n(m.runUpPct, 2)).append(',')
-            .append(if (m.taken) "oui" else "non").append(',').append(q(m.reason)).append('\n')
+            .append(if (m.taken) "oui" else "non").append(',').append(q(m.reason)).append(",\n")
     }
     return sb.toString()
 }

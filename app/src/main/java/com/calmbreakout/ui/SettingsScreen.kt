@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.calmbreakout.BuildConfig
 import com.calmbreakout.Settings
 import com.calmbreakout.TIMEFRAMES
+import com.calmbreakout.tfMinutes
 import com.calmbreakout.TradingApp
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -141,11 +142,16 @@ fun SettingsScreen(pad: PaddingValues) {
                 }
                 PairRow(
                     { NumField("Écart de calme ≤", s.calmGapPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(calmGapPct = v) } } },
-                    { NumField("Barres de calme", s.calmBars.toDouble(), "", Modifier.weight(1f), int = true) { v -> upd { it.copy(calmBars = v.toInt().coerceAtLeast(1)) } } },
+                    { NumField("Durée de calme", s.calmBars * tfMinutes(s.timeframe) / 60.0, "h", Modifier.weight(1f)) { v -> upd { it.copy(calmBars = Math.round(v * 60.0 / tfMinutes(it.timeframe)).toInt().coerceAtLeast(1)) } } },
                 )
                 PairRow(
                     { NumField("Écart d'entrée ≥", s.entryGapPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(entryGapPct = v) } } },
                     { NumField("Repli de sortie", s.exitDropPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(exitDropPct = v) } } },
+                )
+                Text(
+                    "Durée de calme : le temps pendant lequel les EMA restent collées avant qu'une cassure soit acceptée. " +
+                        "Actuellement ${s.calmBars} barres de ${s.timeframe}. Plus elle est longue, moins il y a de trades, mais plus ils sont sélectifs.",
+                    color = Pal.Muted, fontSize = 12.sp
                 )
                 PairRow(
                     { NumField("Suivi du pic", s.trailPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(trailPct = v.coerceAtLeast(0.0)) } } },

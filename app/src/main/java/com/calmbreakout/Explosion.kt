@@ -48,6 +48,8 @@ internal fun simulateExpl(
         var entryI = 0
         var hh = 0.0
         var lastExit = -1000
+        var lastStreak = 0
+        var entryCalm = 0
         for (i in 1 until n) {
             if (inPos) {
                 var exitP = Double.NaN
@@ -65,7 +67,7 @@ internal fun simulateExpl(
                     }
                 }
                 if (!exitP.isNaN()) {
-                    bookExpl(d, entryI, entryP, i, exitP, why, risk, split, a, b, rec, detail)
+                    bookExpl(d, entryI, entryP, i, exitP, why, risk, entryCalm, split, a, b, rec, detail)
                     inPos = false
                     lastExit = i
                 }
@@ -95,6 +97,7 @@ internal fun simulateExpl(
                         risk = rf
                         entryI = i + 1
                         hh = ePrice
+                        entryCalm = if (calm > 0) calm else lastStreak
                         lastCalm = -1000
                     } else if (diag != null) {
                         diag.blockArr[i] = code
@@ -108,6 +111,7 @@ internal fun simulateExpl(
                 calm++
                 if (calm == p.calmBars && diag != null) diag.armedEvents++
             } else {
+                if (calm > 0) lastStreak = calm
                 calm = 0
             }
             if (calm >= p.calmBars) lastCalm = i
@@ -117,12 +121,12 @@ internal fun simulateExpl(
                 diag.inPosArr[i] = inPos
             }
         }
-        if (inPos) bookExpl(d, entryI, entryP, n - 1, d.c[n - 1], "Fin des données", risk, split, a, b, rec, detail)
+        if (inPos) bookExpl(d, entryI, entryP, n - 1, d.c[n - 1], "Fin des données", risk, entryCalm, split, a, b, rec, detail)
     }
 }
 
 private fun bookExpl(
-    d: SymData, ei: Int, entry: Double, xi: Int, exitRaw: Double, why: String, risk: Double, split: Long,
+    d: SymData, ei: Int, entry: Double, xi: Int, exitRaw: Double, why: String, risk: Double, calmLen: Int, split: Long,
     a: Agg, b: Agg, rec: ArrayList<DoubleArray>?, detail: ArrayList<TradeDetail>?,
 ) {
     val exit = exitRaw * (1 - SLIP)
@@ -138,13 +142,14 @@ private fun bookExpl(
         var hi = entry
         val end = minOf(d.c.size - 1, xi + 24)
         for (k in ei..end) if (d.h[k] > hi) hi = d.h[k]
-        detail.add(TradeDetail(entryT, entry, exitT, exit, net * 100.0, (hi / entry - 1.0) * 100.0, why, rMult, d.sym))
+        detail.add(TradeDetail(entryT, entry, exitT, exit, net * 100.0, (hi / entry - 1.0) * 100.0, why, rMult, d.sym, calmLen))
     }
 }
 
-internal fun explGrid(): List<ExplProfile> {
+internal fun explGrid(tfMin: Int): List<ExplProfile> {
     val out = ArrayList<ExplProfile>()
-    for (c in listOf(0.5, 0.7, 0.9)) for (k in listOf(4, 8)) for (m in listOf(2.0, 3.0, 4.0)) {
+    val barsList = listOf(4, 8, 12, 24, 48).map { h -> maxOf(3, h * 60 / tfMin) }.distinct()
+    for (c in listOf(0.5, 0.7, 0.9)) for (k in barsList) for (m in listOf(2.0, 3.0, 4.0)) {
         for (v in listOf(0.0, 2.0, 3.0)) for (t in listOf(2.5, 3.5, 5.0)) for (ts in listOf(0, 12)) for (mr in listOf(6.0, 10.0)) {
             out.add(ExplProfile(c, k, m, v, 0.2, t, ts, mr))
         }

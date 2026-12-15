@@ -37,17 +37,19 @@ val STRATEGIES = listOf("EMA", "Explosion")
 
 private fun f2(x: Double, d: Int = 2) = String.format(java.util.Locale.US, "%." + d + "f", x)
 
-fun describeProfile(p: Profile): String {
+fun describeProfile(p: Profile, tfMin: Int = 0): String {
+    val hrs = if (tfMin > 0) " (≈ ${f2(p.calmBars * tfMin / 60.0, 1)} h)" else ""
     fun opt(v: Double, unit: String, d: Int = 1) = if (v > 0) f2(v, d) + unit else "off"
-    return "calme ≤ ${f2(p.calmGapPct, 3)} % × ${p.calmBars} barres · entrée ≥ ${f2(p.entryGapPct, 3)} % · " +
+    return "calme ≤ ${f2(p.calmGapPct, 3)} % pendant ${p.calmBars} barres$hrs · entrée ≥ ${f2(p.entryGapPct, 3)} % · " +
         "repli ${f2(p.exitDropPct, 3)} % · suivi du pic ${opt(p.trailPct, " %", 0)} · stop-loss ${opt(p.stopLossPct, " %", 2)} · " +
         "break-even ${opt(p.breakEvenPct, " %")} · stop suiveur ${opt(p.priceTrailPct, " %")} · extension max ${opt(p.maxExtPct, " %")} · " +
         "volume min ${opt(p.minVolRatio, "×")} · hausse confirmée ${if (p.confirmBars > 0) "${p.confirmBars} barres" else "off"} · " +
         "clôture > ${if (p.breakHighBars > 0) "${p.breakHighBars} clôtures" else "off"}"
 }
 
-fun describeExpl(p: ExplProfile): String =
-    "compression ATR ≤ ${f2(p.compRatio)}× sa moyenne pendant ${p.calmBars} bougies · bougie ≥ ${f2(p.rangeMult, 1)}× ATR · " +
+fun describeExpl(p: ExplProfile, tfMin: Int = 0): String =
+    "compression ATR ≤ ${f2(p.compRatio)}× sa moyenne pendant ${p.calmBars} bougies" +
+        (if (tfMin > 0) " (≈ ${f2(p.calmBars * tfMin / 60.0, 1)} h)" else "") + " · bougie ≥ ${f2(p.rangeMult, 1)}× ATR · " +
         "volume ≥ ${if (p.volMin > 0) f2(p.volMin, 1) + "×" else "off"} · écart EMA ≥ ${f2(p.gapMin)} % · " +
         "stop suiveur ${f2(p.trailMult, 1)}× ATR · temps ${if (p.timeStop > 0) "${p.timeStop} bougies" else "off"} · risque max ${f2(p.maxRiskPct, 0)} %"
 
@@ -74,7 +76,7 @@ data class BtTf(
 data class TradeDetail(
     val entryT: Long, val entryP: Double, val exitT: Long, val exitP: Double,
     val netPct: Double, val runUpPct: Double, val reason: String, val rMult: Double = 0.0,
-    val symbol: String = "",
+    val symbol: String = "", val calmLen: Int = 0,
 )
 
 /** Une hausse rapide repérée dans l'historique, prise ou non, avec la raison. */
@@ -92,8 +94,38 @@ data class BtUi(
     val message: String = "",
     val results: Map<String, BtTf> = emptyMap(),
     val analysis: TokenAnalysis? = null,
+    val study: Map<String, List<CalmBucket>> = emptyMap(),
     val error: String? = null,
 )
+
+/** Résultats regroupés par durée de calme avant la cassure. */
+data class CalmBucket(val label: String, val trades: Int, val winPct: Double, val avg: Double, val total: Double)
+
+fun tfMinutes(tf: String): Int = when (tf) { "30m" -> 30; "1h" -> 60; else -> 15 }
+
+internal fun bucketize(trades: List<TradeDetail>, tfMin: Int, explosion: Boolean): List<CalmBucket> {
+    val edges = listOf(0, 4, 8, 12, 24, 48, Int.MAX_VALUE)
+    val out = ArrayList<CalmBucket>()
+    for (i in 0 until edges.size - 1) {
+        val lo = edges[i]
+        val hi = edges[i + 1]
+        val sel = trades.filter { val h = it.calmLen * tfMin / 60.0; h >= lo && h < hi }
+        val v = sel.map { if (explosion) it.rMult else it.netPct }
+        val label = when {
+            hi == Int.MAX_VALUE -> "≥ $lo h"
+            lo == 0 -> "< $hi h"
+            else -> "$lo à $hi h"
+        }
+        out.add(
+            CalmBucket(
+                label, sel.size,
+                if (sel.isEmpty()) 0.0 else v.count { it > 0 } * 100.0 / sel.size,
+                if (sel.isEmpty()) 0.0 else v.sum() / sel.size, v.sum()
+            )
+        )
+    }
+    return out
+}
 
 internal class SymData(
     val sym: String, val t: LongArray, val o: DoubleArray, val h: DoubleArray, val l: DoubleArray,
@@ -168,6 +200,21 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
 
     private val lastExpl = HashMap<String, ExplProfile>()
 
+    /** Regroupe les trades du réglage actuel (durée de calme minimale abaissée) par durée de calme avant la cassure. */
+    fun calmStudy(strategy: String, tf: String) {
+        val ctx = lastRun["$strategy|$tf"] ?: return
+        scope.launch {
+            val det = ArrayList<TradeDetail>()
+            if (strategy == "Explosion") {
+                simulateExpl(ctx.data, ExplProfile.default().copy(calmBars = 2), ctx.tfMin, ctx.split, Agg(), Agg(), null, det, null)
+            } else {
+                simulate(ctx.data, store.profileFor(tf).copy(calmBars = 2), ctx.tfMin, ctx.split, Agg(), Agg(), null, det, null)
+            }
+            val buckets = bucketize(det, ctx.tfMin, strategy == "Explosion")
+            ui.update { it.copy(study = it.study + ("$strategy|$tf" to buckets)) }
+        }
+    }
+
     private class RunCtx(val data: List<SymData>, val tfMin: Int, val split: Long)
     private val lastRun = HashMap<String, RunCtx>()
 
@@ -183,7 +230,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         } else {
             simulate(ctx.data, res.params, ctx.tfMin, ctx.split, Agg(), Agg(), null, det, null)
         }
-        return tradesToCsv(strategy, det, ctx.split)
+        return tradesToCsv(strategy, det, ctx.split, ctx.tfMin)
     }
 
     /** Rejoue la stratégie choisie sur un seul jeton. */
@@ -217,7 +264,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                     val hint = if (diag.armedEvents == 0) "Aucune compression de volatilité détectée : essayez un ratio de compression plus élevé ou moins de bougies."
                     else "La compression existe, mais aucune bougie de cassure n'a rempli toutes les conditions : voir les raisons ci-dessous."
                     res = TokenAnalysis(
-                        sym, tf, strategy, raw.c.size, raw.c.size * tfMin / 1440.0, describeExpl(p), det, agg.sum, "R",
+                        sym, tf, strategy, raw.c.size, raw.c.size * tfMin / 1440.0, describeExpl(p, tfMin), det, agg.sum, "R",
                         summary, hint, findMovesExpl(d, det, diag, p, thr, tfMin), thr
                     )
                 } else {
@@ -233,7 +280,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                         else -> "Aucun filtre ni la pause n'a refusé d'achat. Quand l'écart a franchi le seuil d'entrée, le signal n'était pas armé (calme interrompu, creux prolongé ou délai dépassé)."
                     }
                     res = TokenAnalysis(
-                        sym, tf, strategy, raw.c.size, raw.c.size * tfMin / 1440.0, describeProfile(p), det, agg.sum, "%",
+                        sym, tf, strategy, raw.c.size, raw.c.size * tfMin / 1440.0, describeProfile(p, tfMin), det, agg.sum, "%",
                         summary, hint, findMoves(d, det, diag, p, thr), thr
                     )
                 }
@@ -441,7 +488,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
             return
         }
         val sim = { p: ExplProfile, a: Agg, b: Agg -> simulateExpl(data, p, tfMin, split, a, b, null) }
-        val grid = explGrid()
+        val grid = explGrid(tfMin)
         val coarse = evaluateAll(grid, { f -> rep(0.35f, 0.40f, f, "Grille : ${(f * 100).toInt()} % (${grid.size} combinaisons)") }, sim)
         val seeds = coarse.filter { it.second > -500 }.sortedByDescending { it.second }.take(3).map { it.first }
         val fine = if (seeds.isEmpty()) emptyList<Pair<ExplProfile, Double>>() else {
@@ -587,6 +634,8 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
             var armed = false
             var since = 0
             var dip = 0
+            var lastStreak = 0
+            var entryCalm = 0
             var inPos = false
             var entry = 0.0
             var peak = 0.0
@@ -625,7 +674,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                     }
                     if (d.h[i] > peakP) peakP = d.h[i]
                     if (!exitP.isNaN()) {
-                        book(d, entryI, entry, xi, exitP, why, split, a, b, rec, detail)
+                        book(d, entryI, entry, xi, exitP, why, entryCalm, split, a, b, rec, detail)
                         inPos = false
                         lastExit = i
                     }
@@ -639,6 +688,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                         armed = true
                     }
                 } else {
+                    if (calm > 0) lastStreak = calm
                     calm = 0
                     if (armed) {
                         since++
@@ -675,17 +725,18 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                             peak = g
                             peakP = entry
                             entryI = i + 1
+                            entryCalm = lastStreak
                             armed = false
                         }
                     }
                 }
             }
-            if (inPos) book(d, entryI, entry, n - 1, d.c[n - 1], "Fin des données", split, a, b, rec, detail)
+            if (inPos) book(d, entryI, entry, n - 1, d.c[n - 1], "Fin des données", entryCalm, split, a, b, rec, detail)
         }
     }
 
     private fun book(
-        d: SymData, ei: Int, entry: Double, xi: Int, exitRaw: Double, why: String, split: Long,
+        d: SymData, ei: Int, entry: Double, xi: Int, exitRaw: Double, why: String, calmLen: Int, split: Long,
         a: Agg, b: Agg, rec: ArrayList<DoubleArray>?, detail: ArrayList<TradeDetail>?,
     ) {
         val exit = exitRaw * (1 - SLIP)
@@ -699,7 +750,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
             var hi = entry
             val end = minOf(d.c.size - 1, xi + 24)
             for (k in ei..end) if (d.h[k] > hi) hi = d.h[k]
-            detail.add(TradeDetail(entryT, entry, exitT, exit, net, (hi / entry - 1.0) * 100.0, why, symbol = d.sym))
+            detail.add(TradeDetail(entryT, entry, exitT, exit, net, (hi / entry - 1.0) * 100.0, why, symbol = d.sym, calmLen = calmLen))
         }
     }
 
@@ -766,7 +817,8 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     private fun grid(tf: String): List<Profile> {
         val b = Profiles.defaults(tf)
         val calms = listOf(0.5, 0.75, 1.0, 1.5, 2.0).map { b.calmGapPct * it }
-        val bars = listOf(4, 6, 8, 12)
+        val tfMin = TF_MIN[tf] ?: 15
+        val bars = listOf(4, 8, 12, 24, 48).map { h -> max(2, h * 60 / tfMin) }.distinct()
         val entries = listOf(0.6, 0.8, 1.0, 1.25, 1.6, 2.0).map { b.entryGapPct * it }
         val exits = listOf(0.5, 0.75, 1.0, 1.5).map { b.exitDropPct * it }
         val stops = listOf(0.0, 0.67, 1.0, 1.5).map { b.stopLossPct * it }
@@ -782,7 +834,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     private fun neighbors(p: Profile): List<Profile> {
         val f = listOf(0.85, 1.0, 1.15)
         val out = ArrayList<Profile>()
-        for (a in f) for (nb in listOf(p.calmBars - 1, p.calmBars, p.calmBars + 1)) for (b in f) for (c in f) for (d in f) {
+        for (a in f) for (nb in listOf(max(2, Math.round(p.calmBars * 0.75).toInt()), p.calmBars, Math.round(p.calmBars * 1.25).toInt())) for (b in f) for (c in f) for (d in f) {
             if (nb < 2) continue
             val calm = r3(p.calmGapPct * a)
             val entry = r3(p.entryGapPct * b)
