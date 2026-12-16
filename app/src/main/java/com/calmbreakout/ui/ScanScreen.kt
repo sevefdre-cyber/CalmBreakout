@@ -221,6 +221,10 @@ private fun SymbolRow(v: SymbolView, s: Settings, modifier: Modifier = Modifier)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(v.symbol.removeSuffix("USDT"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     Text(" /USDT", fontSize = 12.sp, color = Pal.Muted)
+                    if (!v.tradable) {
+                        Spacer(Modifier.width(8.dp))
+                        Badge("Surveillance seule", Pal.Muted)
+                    }
                 }
                 Text(fmtPrice(v.price), color = Pal.Muted, fontSize = 13.sp)
             }

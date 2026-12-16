@@ -142,6 +142,7 @@ class SettingsStore(ctx: Context) {
             minPrice = dbl("minPrice", d.minPrice),
             maxPrice = dbl("maxPrice", d.maxPrice),
             excluded = plain.getString("excluded", "") ?: "",
+            forced = plain.getString("forced", "") ?: "",
         ).withProfile(prof)
     }
 
@@ -158,6 +159,7 @@ class SettingsStore(ctx: Context) {
             .putString("minPrice", s.minPrice.toString())
             .putString("maxPrice", s.maxPrice.toString())
             .putString("excluded", s.excluded)
+            .putString("forced", s.forced)
             .apply()
         saveProfile(s.timeframe, s.profile())
     }

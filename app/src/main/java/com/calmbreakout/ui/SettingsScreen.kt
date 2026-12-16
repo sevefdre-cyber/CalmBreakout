@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.calmbreakout.BuildConfig
 import com.calmbreakout.Settings
 import com.calmbreakout.TIMEFRAMES
+import com.calmbreakout.Universe
 import com.calmbreakout.tfMinutes
 import com.calmbreakout.TradingApp
 import kotlinx.coroutines.launch
@@ -58,6 +59,8 @@ fun SettingsScreen(pad: PaddingValues) {
     val s by e.store.flow.collectAsState()
     val epoch by e.store.epoch.collectAsState()
     var excl by remember { mutableStateOf(s.excluded) }
+    var forcedTxt by remember { mutableStateOf(s.forced) }
+    val delisted by Universe.delisted.collectAsState()
     val scope = rememberCoroutineScope()
     fun upd(f: (Settings) -> Settings) = e.store.update(f)
 
@@ -215,6 +218,20 @@ fun SettingsScreen(pad: PaddingValues) {
                 OutlinedTextField(
                     value = excl, onValueChange = { excl = it; upd { s -> s.copy(excluded = it) } },
                     label = { Text("Jetons exclus (ex. SHIB, PEPE)") }, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = forcedTxt, onValueChange = { forcedTxt = it; upd { s -> s.copy(forced = it) } },
+                    label = { Text("Jetons toujours inclus (ex. FRAX)") }, modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Un jeton « toujours inclus » échappe au filtre des stablecoins (utile si un jeton à prix variable porte un nom de stablecoin). " +
+                        "Tous les jetons USDT du marché sont scannés ; ceux absents de la testnet restent en surveillance seule, sans ordre.",
+                    color = Pal.Muted, fontSize = 12.sp
+                )
+                Text(
+                    "Retraits Binance exclus automatiquement : ${delisted.sorted().joinToString(", ")}. " +
+                        "Liste intégrée (retrait le 22 décembre 2026) complétée par les annonces Binance au démarrage du scan.",
+                    color = Pal.Waking, fontSize = 12.sp
                 )
             }
         }

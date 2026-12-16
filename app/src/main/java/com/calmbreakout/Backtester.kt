@@ -620,16 +620,18 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
 
     private suspend fun load(tf: String, depth: Int, nSym: Int, mode: String, onProgress: (Float, String) -> Unit): List<SymData> {
         val s = store.flow.value
-        val key = "$tf|$depth|$nSym|$mode|${s.realMarketData}|${s.minPrice}|${s.maxPrice}|${s.excluded}|${s.minVolume24h}"
+        val key = "$tf|$depth|$nSym|$mode|${s.realMarketData}|${s.minPrice}|${s.maxPrice}|${s.excluded}|${s.forced}|${s.minVolume24h}"
         cache[key]?.let { return it }
 
         val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
         onProgress(0f, "Sélection des jetons…")
-        val rules = api.testnetRules()
+        Universe.refreshDelistings(api)
         val excl = Universe.parseExcluded(s.excluded)
+        val forcedSet = Universe.parseExcluded(s.forced)
         val pool = api.tickers(rest).filter { t ->
-            val r = rules[t.symbol]
-            r != null && Universe.eligible(r.base, excl) && !Universe.looksStable(t) &&
+            val base = t.symbol.removeSuffix("USDT")
+            t.symbol.endsWith("USDT") && base.isNotEmpty() &&
+                Universe.eligible(base, excl, forcedSet) && (base in forcedSet || !Universe.looksStable(t)) &&
                 t.quoteVolume >= s.minVolume24h &&
                 (s.minPrice <= 0.0 || t.price >= s.minPrice) && (s.maxPrice <= 0.0 || t.price <= s.maxPrice)
         }

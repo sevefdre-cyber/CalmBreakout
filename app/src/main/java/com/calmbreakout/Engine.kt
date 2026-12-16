@@ -40,7 +40,7 @@ fun f(x: Double, d: Int = 4): String = String.format(Locale.US, "%.${d}f", x)
 object Universe {
     private val stable = setOf(
         "USDT", "USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "USDD", "PYUSD", "EURI", "AEUR",
-        "UST", "XUSD", "BFUSD", "RLUSD", "SUSD", "GUSD", "LUSD", "FRAX", "IDRT", "BIDR", "VAI",
+        "UST", "XUSD", "BFUSD", "RLUSD", "SUSD", "GUSD", "LUSD", "IDRT", "BIDR", "VAI",
         "BKRW", "EUR", "GBP", "AUD", "TRY", "BRL", "RUB", "UAH", "PLN", "RON", "CZK", "ARS",
         "JPY", "MXN", "COP", "ZAR", "NGN"
     )
@@ -60,12 +60,32 @@ object Universe {
     fun parseExcluded(raw: String): Set<String> =
         raw.split(',', ';', ' ', '\n').map { it.trim().uppercase().removeSuffix("USDT") }.filter { it.isNotEmpty() }.toSet()
 
-    fun eligible(base: String, excluded: Set<String> = emptySet()): Boolean {
-        if (base in excluded) return false
+    /** Jetons en cours de retrait chez Binance : liste intégrée + annonces récupérées au démarrage du scan. */
+    val delisted = MutableStateFlow(BUILTIN_DELISTED)
+
+    suspend fun refreshDelistings(api: Api): Int {
+        val fetched = try {
+            api.delistings()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptySet()
+        }
+        delisted.value = BUILTIN_DELISTED + fetched
+        return fetched.size
+    }
+
+    /**
+     * Un jeton retiré ou exclu à la main n'est jamais pris. Un jeton « forcé » échappe aux filtres de stablecoins
+     * (ex. FRAX, devenu un jeton volatil).
+     */
+    fun eligible(base: String, excluded: Set<String> = emptySet(), forced: Set<String> = emptySet()): Boolean {
+        if (base in excluded || base in delisted.value) return false
+        if (base in forced) return true
         if (base in stable || base in extraStable) return false
         if (base.contains("USD")) return false
-        if (base.endsWith("DOWN") || base.endsWith("BULL") || base.endsWith("BEAR")) return false
-        if (base.endsWith("UP") && base.removeSuffix("UP") in majors) return false
+        val lev = listOf("DOWN", "BULL", "BEAR", "UP").firstOrNull { base.endsWith(it) }
+        if (lev != null && base.removeSuffix(lev) in majors) return false
         return true
     }
 }
@@ -195,12 +215,23 @@ class Engine(private val app: Context) {
         return exclSet
     }
 
+    private var forcedRaw = ""
+    private var forcedSet: Set<String> = emptySet()
+    private fun forced(s: Settings): Set<String> {
+        if (s.forced != forcedRaw) {
+            forcedRaw = s.forced
+            forcedSet = Universe.parseExcluded(s.forced)
+        }
+        return forcedSet
+    }
+
+    private fun baseOf(symbol: String) = symbol.removeSuffix("USDT")
+
     private fun priceOk(p: Double, s: Settings) =
         (s.minPrice <= 0.0 || p >= s.minPrice) && (s.maxPrice <= 0.0 || p <= s.maxPrice)
 
     private fun passes(st: SymState, s: Settings): Boolean {
-        val base = rules[st.symbol]?.base ?: return false
-        return priceOk(st.price, s) && Universe.eligible(base, excluded(s))
+        return priceOk(st.price, s) && Universe.eligible(baseOf(st.symbol), excluded(s), forced(s))
     }
 
     init {
@@ -314,10 +345,14 @@ class Engine(private val app: Context) {
 
         val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
         status.value = "Chargement des marchés…"
+        val nDel = Universe.refreshDelistings(api)
+        log("Délistages exclus : ${Universe.delisted.value.sorted().joinToString(", ")}" + if (nDel > 0) " ($nDel lus sur Binance)" else " (liste intégrée)")
         val excl = Universe.parseExcluded(s.excluded)
+        val forcedSet = Universe.parseExcluded(s.forced)
         val universe = api.tickers(rest).filter { t ->
-            val r = rules[t.symbol]
-            r != null && Universe.eligible(r.base, excl) && !Universe.looksStable(t) &&
+            val base = baseOf(t.symbol)
+            t.symbol.endsWith("USDT") && base.isNotEmpty() &&
+                Universe.eligible(base, excl, forcedSet) && (base in forcedSet || !Universe.looksStable(t)) &&
                 t.quoteVolume >= s.minVolume24h && priceOk(t.price, s)
         }
         if (universe.isEmpty()) {
@@ -328,7 +363,9 @@ class Engine(private val app: Context) {
         universe.forEach { t ->
             states[t.symbol] = SymState(t.symbol).also { it.price = t.price; it.volume24h = t.quoteVolume }
         }
-        log("${states.size} jetons à surveiller (${if (s.realMarketData) "marché réel" else "testnet"}, ${s.timeframe})")
+        val watchOnly = states.keys.count { it !in rules }
+        log("${states.size} jetons à surveiller (${if (s.realMarketData) "marché réel" else "testnet"}, ${s.timeframe})" +
+            if (watchOnly > 0) " dont $watchOnly absents de la testnet (surveillance seule)" else "")
 
         seed(universe.map { it.symbol }, s, rest)
 
@@ -438,8 +475,13 @@ class Engine(private val app: Context) {
 
     private fun openPosition(st: SymState, gap: Double, s: Settings) {
         val sym = st.symbol
-        val rule = rules[sym] ?: return
         st.lastTrade = System.currentTimeMillis()
+        val rule = rules[sym]
+        if (rule == null) {
+            log("Cassure détectée sur $sym : jeton absent de la testnet, aucun ordre (surveillance seule)")
+            Notifier.trade(app, 100 + abs(sym.hashCode() % 1000), "Signal · $sym", "Cassure détectée, mais $sym n'existe pas sur la testnet : aucun ordre passé.")
+            return
+        }
         if (s.apiKey.isBlank() || s.apiSecret.isBlank()) {
             if (!keyWarned) {
                 keyWarned = true
@@ -524,7 +566,7 @@ class Engine(private val app: Context) {
                 st.calm >= s.calmBars -> Phase.CALM
                 else -> Phase.NORMAL
             }
-            SymbolView(st.symbol, st.price, g, phase, st.calm, st.volume24h)
+            SymbolView(st.symbol, st.price, g, phase, st.calm, st.volume24h, rules.containsKey(st.symbol))
         }
         symbols.value = list.sortedWith(
             compareBy<SymbolView>(

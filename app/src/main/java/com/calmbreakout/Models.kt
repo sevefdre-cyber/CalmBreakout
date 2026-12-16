@@ -38,6 +38,7 @@ data class Settings(
     val minPrice: Double = 0.0,      // 0 = pas de limite
     val maxPrice: Double = 0.0,      // 0 = pas de limite
     val excluded: String = "",       // jetons exclus à la main, séparés par des virgules
+    val forced: String = "",         // jetons toujours inclus, même s'ils ressemblent à un stablecoin
 )
 
 /** Seuils mémorisés séparément pour chaque intervalle de bougies. */
@@ -85,6 +86,7 @@ data class SymbolView(
     val phase: Phase,
     val calmBars: Int,
     val volume24h: Double,
+    val tradable: Boolean = true,
 )
 
 data class Position(

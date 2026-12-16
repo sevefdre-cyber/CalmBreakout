@@ -101,6 +101,28 @@ class Api(private val client: OkHttpClient) {
         return out
     }
 
+    /** Jetons annoncés au retrait par Binance (rubrique « Delisting » des annonces). Vide si l'accès échoue. */
+    suspend fun delistings(): Set<String> {
+        val url = "https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&catalogId=161&pageNo=1&pageSize=30"
+        val req = Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0 (Android) CalmBreakout")
+            .header("Accept", "application/json").build()
+        val titles = ArrayList<String>()
+        collectTitles(JSONObject(exec(req)).opt("data"), titles)
+        return parseDelistings(titles, System.currentTimeMillis())
+    }
+
+    private fun collectTitles(x: Any?, out: MutableList<String>) {
+        when (x) {
+            is JSONObject -> {
+                x.optString("title", "").takeIf { it.isNotBlank() }?.let { out.add(it) }
+                val it = x.keys()
+                while (it.hasNext()) collectTitles(x.opt(it.next()), out)
+            }
+            is JSONArray -> for (i in 0 until x.length()) collectTitles(x.opt(i), out)
+        }
+    }
+
     /** Historique OHLC (bougies clôturées), récupéré par pages de 1000 en remontant le temps. */
     suspend fun history(rest: String, symbol: String, interval: String, total: Int): RawBars {
         val all = ArrayList<DoubleArray>() // [openTime, open, high, low, close, closeTime]
