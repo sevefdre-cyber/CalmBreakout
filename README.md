@@ -21,39 +21,21 @@ Scanner de jetons spot Binance (hors stablecoins) qui repère les phases de calm
 - Une valeur injectée au build est contenue dans l'APK : réservez-la aux clés **Demo Trading** (fonds fictifs).
   Ne mettez jamais de clés Binance réelles dans `.env`.
 
-## Backtest et optimisation
-Onglet **Backtest** : télécharge l'historique (jusqu'à 3 000 bougies × 60 jetons), rejoue la stratégie avec les mêmes règles
-que le scanner, puis cherche les meilleurs seuils (grille d'environ 1 500 combinaisons + affinage local) pour 15m, 30m et 1h.
-Les 70 % les plus anciens servent à choisir, les 30 % récents à valider. « Appliquer » enregistre les seuils pour l'intervalle.
+## Backtest : stratégie « Qualité »
+Onglet **Backtest** : peu de trades, chacun visant une grosse envolée comme INIT (13/12/2026) et ALGO (03/12/2026) en 1h.
+- Boîte de calme : le prix reste dans une boîte étroite pendant 12 à 24 h (EMA7, EMA25 et EMA99 enchevêtrées).
+- Cassure : bougie verte qui clôture au-dessus de la boîte, bien plus grande que les bougies de la boîte, avec un gros volume et une clôture près du plus haut.
+- Pas de poursuite si le prix est déjà trop haut. Stop sous la bougie de cassure ; résultats en R (1 R = le risque pris).
+- Sortie : après +1 R, le stop suit et ne rend qu'une part du gain maximal ; sortie si +1 R n'est pas atteint dans le délai.
+Trois réglages fixes (Strict, Équilibré, Souple) sont comparés, sans optimisation : les 70 % anciens et les 30 % récents sont affichés séparément.
+« Analyser un jeton » rejoue un réglage sur un jeton et explique pourquoi chaque grosse hausse est prise ou ratée.
+Cette stratégie n'est pas encore branchée au scanner en direct, qui utilise toujours la logique EMA7/EMA25.
 
 ## Calme calculé dès le démarrage
 Au lancement du scan, l'historique de chaque jeton (durée de calme exigée + 150 bougies de chauffe des EMA, 250 à 1 000 bougies) est chargé et rejoué :
 le calme déjà atteint dans le passé et l'armement sont connus tout de suite, sans attendre de nouvelles bougies. Si des bougies sont manquées
 (coupure réseau, veille, écart entre le chargement et le flux), elles sont rattrapées par REST avant de continuer. Si vous modifiez l'écart ou la durée de calme
 dans Réglages, l'état de tous les jetons est recalculé depuis l'historique, sans redémarrer le scan.
-
-## Recherche aléatoire (100 000+ combinaisons)
-Backtest > « Recherche des seuils » > **Aléatoire (balayages)** : 20 k à 500 k combinaisons de seuils tirées au hasard (calme, barres, entrée, repli,
-stops, filtres). Le calcul est découpé en **balayages** ; à chacun, la liste de jetons est **retirée au hasard** dans un panier (100 à 250 jetons
-téléchargés une fois, réduit automatiquement si la profondeur est grande). Les 40 meilleurs réglages de chaque balayage sont recontrôlés sur tout le panier
-(période d'optimisation seulement), puis testés sur 8 autres tirages de jetons : la **robustesse** indique la part de tirages où le réglage reste rentable.
-La période de validation (30 % récents) n'est jamais utilisée pour choisir. Avec autant de combinaisons, le meilleur score est en partie de la chance :
-ne retenez qu'un réglage « Validé » ET robuste. Exports CSV/JSON : colonne/champ `robustesse`. Fonctionne aussi pour Explosion.
-
-## Analyse d'un jeton
-Dans **Backtest > Analyser un jeton**, saisissez par exemple `ALGO` ou `INIT` : l'app rejoue la stratégie sur ce jeton et liste les
-trades, le potentiel (plus haut atteint) et les raisons d'un éventuel achat manqué.
-
-## Nouveautés de la stratégie
-- Un creux isolé avant la cassure ne désarme plus le signal (il en faut 3 d'affilée).
-- Stop suiveur sur le prix, break-even réglable (par défaut plus tardif : 2 % en 15m, 3 % en 30m, 5 % en 1h).
-- Confirmation optionnelle : écart croissant sur N bougies, clôture au-dessus des N précédentes.
-- Backtest : historique jusqu'à 10 000 bougies, sélection « Liquides / Mouvementés / Mixte », liste des hausses rapides prises ou manquées.
-
-## Stratégie « Explosion » (en test)
-Onglet Backtest > Stratégie > Explosion : compression de volatilité (ATR faible), puis grosse bougie verte à fort volume qui clôture
-près de son plus haut, confirmée par l'écart EMA7/EMA25. Stop sous la bougie, risque fixe de 1 % du capital, stop suiveur sur l'ATR.
-Les résultats sont en R. Elle n'est pas branchée au trading réel tant qu'elle n'est pas validée sur vos données.
 
 ## Stratégie
 - Écart = (EMA7 − EMA25) / EMA25 × 100.
