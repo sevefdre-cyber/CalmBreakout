@@ -55,6 +55,7 @@ import com.calmbreakout.UNIVERSE_MODES
 import com.calmbreakout.describeExpl
 import com.calmbreakout.describeProfile
 import com.calmbreakout.TradingApp
+import com.calmbreakout.SearchCfg
 
 @Composable
 fun BacktestScreen(pad: PaddingValues) {
@@ -68,6 +69,11 @@ fun BacktestScreen(pad: PaddingValues) {
     var nSym by remember { mutableIntStateOf(40) }
     var mode by remember { mutableStateOf("Liquides") }
     var strat by remember { mutableStateOf("EMA") }
+    var rand by remember { mutableStateOf(true) }
+    var combos by remember { mutableIntStateOf(100_000) }
+    var sweeps by remember { mutableIntStateOf(20) }
+    var pool by remember { mutableIntStateOf(150) }
+    val cfg = { SearchCfg(rand, combos, sweeps, pool, System.currentTimeMillis()) }
     var token by remember { mutableStateOf("ALGO") }
     var applied by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
@@ -135,6 +141,19 @@ fun BacktestScreen(pad: PaddingValues) {
                         "Liquides : les plus échangés. Mouvementés : plus forte amplitude sur 24 h, plus proches de vos exemples INIT et ALGO. Mixte : moitié-moitié.",
                         color = Pal.Muted, fontSize = 12.sp
                     )
+                    Choice("Recherche des seuils", listOf(true, false), rand, { if (it) "Aléatoire (balayages)" else "Grille classique" }) { rand = it }
+                    if (rand) {
+                        Choice("Combinaisons testées", listOf(20_000, 100_000, 250_000, 500_000), combos, { "${it / 1000} k" }) { combos = it }
+                        Choice("Balayages (jetons retirés à chacun)", listOf(10, 20, 50), sweeps, { "$it balayages" }) { sweeps = it }
+                        Choice("Panier de jetons à tirer", listOf(100, 150, 250), pool, { "$it jetons" }) { pool = it }
+                        Text(
+                            "Chaque balayage tire au hasard « Nombre de jetons testés » jetons dans le panier et essaie un lot de réglages aléatoires. " +
+                                "Les meilleurs sont recontrôlés sur tout le panier puis sur 8 autres tirages (robustesse). " +
+                                "Plus il y a de combinaisons, plus le meilleur résultat peut être un coup de chance : fiez-vous à la validation et à la robustesse, pas au score. " +
+                                "Le panier est réduit automatiquement si la profondeur est grande (mémoire).",
+                            color = Pal.Muted, fontSize = 12.sp
+                        )
+                    }
                     Spacer(Modifier.height(2.dp))
                     Button(
                         onClick = { bt.start(listOf(tf), false, depth, nSym, mode, strat) },
@@ -144,14 +163,14 @@ fun BacktestScreen(pad: PaddingValues) {
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(if (strat == "EMA") "Tester les seuils actuels de $tf" else "Tester Explosion en $tf", fontWeight = FontWeight.Bold) }
                     Button(
-                        onClick = { bt.start(listOf(tf), true, depth, nSym, mode, strat) },
+                        onClick = { bt.start(listOf(tf), true, depth, nSym, mode, strat, cfg()) },
                         enabled = !ui.running,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Pal.Mint, contentColor = Color(0xFF00281D)),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Optimiser $tf", fontWeight = FontWeight.Bold) }
                     OutlinedButton(
-                        onClick = { bt.start(TIMEFRAMES, true, depth, nSym, mode, strat) },
+                        onClick = { bt.start(TIMEFRAMES, true, depth, nSym, mode, strat, cfg()) },
                         enabled = !ui.running,
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Optimiser les 3 intervalles") }
@@ -306,6 +325,7 @@ private fun ResultCard(
     AppCard {
         Text("${r.tf} · ${if (r.strategy == "EMA") "EMA7/25" else "Explosion"} · ${r.symbols} jetons", fontWeight = FontWeight.Bold, fontSize = 17.sp)
         Text("${r.barsPerSymbol} bougies par jeton (≈ ${fmtNum(r.days, 0)} jours)", color = Pal.Muted, fontSize = 12.sp)
+        if (r.info.isNotEmpty()) Text(r.info, color = Pal.Muted, fontSize = 12.sp)
         Spacer(Modifier.height(10.dp))
 
         Text(if (r.strategy == "EMA") "Seuils actuels" else "Réglages par défaut", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -368,6 +388,12 @@ private fun ResultCard(
                         if (onApply != null) TextButton(onClick = { onApply(res.params) }) { Text("Appliquer", color = Pal.Calm) }
                     }
                     ParamsText(res, r.tf)
+                    if (res.robust >= 0) {
+                        Text(
+                            "Robustesse : rentable sur ${fmtNum(res.robust * 100, 0)} % des tirages de jetons",
+                            fontSize = 12.sp, color = if (res.robust >= 0.7) Pal.Mint else Pal.Waking
+                        )
+                    }
                     StatsText("Optimisation", res.inSample, unit)
                     StatsText("Validation", res.outSample, unit)
                 }

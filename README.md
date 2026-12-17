@@ -26,6 +26,14 @@ Onglet **Backtest** : télécharge l'historique (jusqu'à 3 000 bougies × 60 je
 que le scanner, puis cherche les meilleurs seuils (grille d'environ 1 500 combinaisons + affinage local) pour 15m, 30m et 1h.
 Les 70 % les plus anciens servent à choisir, les 30 % récents à valider. « Appliquer » enregistre les seuils pour l'intervalle.
 
+## Recherche aléatoire (100 000+ combinaisons)
+Backtest > « Recherche des seuils » > **Aléatoire (balayages)** : 20 k à 500 k combinaisons de seuils tirées au hasard (calme, barres, entrée, repli,
+stops, filtres). Le calcul est découpé en **balayages** ; à chacun, la liste de jetons est **retirée au hasard** dans un panier (100 à 250 jetons
+téléchargés une fois, réduit automatiquement si la profondeur est grande). Les 40 meilleurs réglages de chaque balayage sont recontrôlés sur tout le panier
+(période d'optimisation seulement), puis testés sur 8 autres tirages de jetons : la **robustesse** indique la part de tirages où le réglage reste rentable.
+La période de validation (30 % récents) n'est jamais utilisée pour choisir. Avec autant de combinaisons, le meilleur score est en partie de la chance :
+ne retenez qu'un réglage « Validé » ET robuste. Exports CSV/JSON : colonne/champ `robustesse`. Fonctionne aussi pour Explosion.
+
 ## Analyse d'un jeton
 Dans **Backtest > Analyser un jeton**, saisissez par exemple `ALGO` ou `INIT` : l'app rejoue la stratégie sur ce jeton et liste les
 trades, le potentiel (plus haut atteint) et les raisons d'un éventuel achat manqué.

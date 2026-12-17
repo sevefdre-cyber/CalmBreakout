@@ -28,7 +28,7 @@ private val RESULT_HEADER = listOf(
     "expl_compression", "expl_calme_bougies", "expl_amplitude_atr", "expl_volume_min", "expl_ecart_ema_min",
     "expl_stop_atr", "expl_temps_bougies", "expl_risque_max_pct",
     "opt_trades", "opt_gagnants_pct", "opt_moy", "opt_total", "opt_pf", "opt_dd",
-    "val_trades", "val_gagnants_pct", "val_moy", "val_total", "val_pf", "val_dd", "score"
+    "val_trades", "val_gagnants_pct", "val_moy", "val_total", "val_pf", "val_dd", "score", "robustesse"
 ).joinToString(",")
 
 private fun statsCols(s: Stats) = listOf(
@@ -58,6 +58,7 @@ private fun resultRow(r: BtTf, res: BtResult, rank: Int): String {
     cols += statsCols(res.inSample)
     cols += statsCols(res.outSample)
     cols += n(res.score, 3)
+    cols += if (res.robust >= 0) n(res.robust, 2) else ""
     return cols.joinToString(",")
 }
 
@@ -78,6 +79,7 @@ private fun statsJson(s: Stats) = JSONObject()
 private fun resJson(r: BtTf, res: BtResult, rank: Int): JSONObject {
     val o = JSONObject()
     o.put("rang", rank).put("valide", res.validated).put("score", res.score)
+    if (res.robust >= 0) o.put("robustesse", res.robust)
     val e = res.expl
     if (e == null) {
         val p = res.params
@@ -110,6 +112,7 @@ fun resultsJson(m: Map<String, BtTf>): String {
         val o = JSONObject()
         o.put("strategie", r.strategy).put("intervalle", r.tf).put("jetons", r.symbols)
         o.put("bougies_par_jeton", r.barsPerSymbol).put("jours", r.days).put("optimise", r.optimized)
+        if (r.info.isNotEmpty()) o.put("recherche", r.info)
         o.put("depart", resJson(r, r.baseline, 0))
         val top = JSONArray()
         r.top.forEachIndexed { i, res -> top.put(resJson(r, res, i + 1)) }

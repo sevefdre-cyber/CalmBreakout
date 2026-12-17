@@ -21,6 +21,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.sqrt
+import kotlin.random.Random
 
 private const val BK7 = 2.0 / 8.0
 private const val BK25 = 2.0 / 26.0
@@ -61,6 +62,8 @@ data class Stats(
 data class BtResult(
     val params: Profile, val inSample: Stats, val outSample: Stats, val score: Double,
     val expl: ExplProfile? = null,
+    /** Part des tirages de jetons au hasard où le réglage reste rentable (−1 = non calculé). */
+    val robust: Double = -1.0,
 ) {
     /** Validé = rentable aussi sur la période non vue pendant l'optimisation. */
     val validated: Boolean get() = outSample.trades >= 8 && outSample.avgPct > 0 && inSample.avgPct > 0
@@ -70,7 +73,19 @@ data class BtTf(
     val tf: String, val symbols: Int, val barsPerSymbol: Int, val days: Double,
     val baseline: BtResult, val top: List<BtResult>, val optimized: Boolean,
     val strategy: String = "EMA",
+    val info: String = "",
 )
+
+/** Réglage de la recherche aléatoire : nombre total de combinaisons, balayages (un tirage de jetons chacun) et taille du panier de jetons. */
+data class SearchCfg(
+    val random: Boolean = false,
+    val combos: Int = 100_000,
+    val sweeps: Int = 20,
+    val pool: Int = 150,
+    val seed: Long = 0L,
+)
+
+private class Cand<T>(val p: T, val score: Double, val robust: Double)
 
 /** Un trade simulé sur un jeton, avec le potentiel manqué ou capturé. */
 data class TradeDetail(
@@ -185,12 +200,12 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         ui.update { it.copy(running = false, message = "Annulé") }
     }
 
-    fun start(tfs: List<String>, optimize: Boolean, depth: Int, nSymbols: Int, mode: String, strategy: String) {
+    fun start(tfs: List<String>, optimize: Boolean, depth: Int, nSymbols: Int, mode: String, strategy: String, cfg: SearchCfg = SearchCfg()) {
         if (job?.isActive == true) return
         ui.update { it.copy(running = true, progress = 0f, message = "Préparation…", error = null) }
         job = scope.launch {
             try {
-                tfs.forEachIndexed { i, tf -> runTf(tf, optimize, depth, nSymbols, mode, strategy, i, tfs.size) }
+                tfs.forEachIndexed { i, tf -> runTf(tf, optimize, depth, nSymbols, mode, strategy, i, tfs.size, cfg) }
                 ui.update { it.copy(running = false, progress = 1f, message = "Terminé") }
             } catch (e: CancellationException) {
                 throw e
@@ -503,13 +518,15 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     private fun fmtPct(x: Double) = String.format(java.util.Locale.US, "%.2f %%", x)
 
     // ---------- Orchestration ----------
-    private suspend fun runTf(tf: String, optimize: Boolean, depth: Int, nSym: Int, mode: String, strategy: String, idx: Int, count: Int) {
+    private suspend fun runTf(tf: String, optimize: Boolean, depth: Int, nSym: Int, mode: String, strategy: String, idx: Int, count: Int, cfg: SearchCfg) {
         val tfMin = TF_MIN[tf] ?: 15
         fun rep(base: Float, span: Float, frac: Float, msg: String) {
             ui.update { it.copy(progress = ((idx + base + span * frac) / count).coerceIn(0f, 1f), message = "$tf · $msg") }
         }
 
-        val data = load(tf, depth, nSym, mode) { f, m -> rep(0f, 0.30f, f, m) }
+        // Recherche aléatoire : on télécharge un panier plus grand (limité en mémoire), chaque balayage y tire ses jetons.
+        val poolN = if (cfg.random && optimize) max(nSym, minOf(cfg.pool, 800_000 / max(depth, 1))) else nSym
+        val data = load(tf, depth, poolN, mode) { f, m -> rep(0f, 0.30f, f, m) }
         var tMin = Long.MAX_VALUE
         var tMax = Long.MIN_VALUE
         data.forEach { tMin = minOf(tMin, it.t.first()); tMax = maxOf(tMax, it.t.last()) }
@@ -519,7 +536,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         lastRun["$strategy|$tf"] = RunCtx(data, tfMin, split)
 
         if (strategy == "Explosion") {
-            runExpl(tf, optimize, data, tfMin, split, bars, days, idx, count)
+            runExpl(tf, optimize, data, tfMin, split, bars, days, idx, count, nSym, cfg)
             return
         }
 
@@ -527,6 +544,19 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         val baseline = detailed(data, store.profileFor(tf), tfMin, split)
         if (!optimize) {
             publish(BtTf(tf, data.size, bars, days, baseline, emptyList(), false))
+            return
+        }
+
+        if (cfg.random) {
+            val perSweep = max(100, cfg.combos / max(1, cfg.sweeps))
+            val bp = Profiles.defaults(tf)
+            val cands = randomSweep(
+                data, nSym, cfg.sweeps, perSweep, Random(cfg.seed), { r -> randProfile(bp, tfMin, r) },
+                { p, sub, a, bb -> simulate(sub, p, tfMin, split, a, bb, null) }
+            ) { f, m -> rep(0.35f, 0.60f, f, m) }
+            rep(0.95f, 0.05f, 1f, "Calcul des statistiques…")
+            val top = cands.take(8).map { detailed(data, it.p, tfMin, split).copy(robust = it.robust) }
+            publish(BtTf(tf, data.size, bars, days, baseline, top, true, "EMA", randInfo(cfg, perSweep, nSym, data.size)))
             return
         }
 
@@ -565,7 +595,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
 
     private suspend fun runExpl(
         tf: String, optimize: Boolean, data: List<SymData>, tfMin: Int, split: Long,
-        bars: Int, days: Double, idx: Int, count: Int,
+        bars: Int, days: Double, idx: Int, count: Int, nSym: Int, cfg: SearchCfg,
     ) {
         fun rep(base: Float, span: Float, frac: Float, msg: String) {
             ui.update { it.copy(progress = ((idx + base + span * frac) / count).coerceIn(0f, 1f), message = "$tf · Explosion · $msg") }
@@ -574,6 +604,18 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         val baseline = detailedExpl(data, ExplProfile.default(), tfMin, split)
         if (!optimize) {
             publish(BtTf(tf, data.size, bars, days, baseline, emptyList(), false, "Explosion"))
+            return
+        }
+        if (cfg.random) {
+            val perSweep = max(100, cfg.combos / max(1, cfg.sweeps))
+            val cands = randomSweep(
+                data, nSym, cfg.sweeps, perSweep, Random(cfg.seed), { r -> randExpl(tfMin, r) },
+                { p, sub, a, bb -> simulateExpl(sub, p, tfMin, split, a, bb, null) }
+            ) { f, m -> rep(0.35f, 0.60f, f, m) }
+            rep(0.95f, 0.05f, 1f, "Calcul des statistiques…")
+            val top = cands.take(8).map { detailedExpl(data, it.p, tfMin, split).copy(robust = it.robust) }
+            top.firstOrNull { it.validated }?.expl?.let { lastExpl[tf] = it }
+            publish(BtTf(tf, data.size, bars, days, baseline, top, true, "Explosion", randInfo(cfg, perSweep, nSym, data.size)))
             return
         }
         val sim = { p: ExplProfile, a: Agg, b: Agg -> simulateExpl(data, p, tfMin, split, a, b, null) }
@@ -903,6 +945,93 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     }
 
     private fun r3(x: Double) = Math.round(x * 1000.0) / 1000.0
+
+    // ---------- Recherche aléatoire : réglages tirés au hasard, jetons retirés à chaque balayage ----------
+    private fun randInfo(cfg: SearchCfg, perSweep: Int, k: Int, poolSize: Int) =
+        "Recherche aléatoire : ${cfg.sweeps * perSweep} combinaisons en ${cfg.sweeps} balayages ; chaque balayage tire " +
+            "${minOf(k, poolSize)} jetons au hasard parmi $poolSize (graine ${cfg.seed}). Les meilleures sont ensuite recontrôlées " +
+            "sur tous les jetons puis sur 8 autres tirages de jetons (robustesse)."
+
+    private fun ru(r: Random, lo: Double, hi: Double) = lo + r.nextDouble() * (hi - lo)
+    private fun rl(r: Random, lo: Double, hi: Double) = Math.exp(ru(r, Math.log(lo), Math.log(hi)))
+    private fun r2(x: Double) = Math.round(x * 100.0) / 100.0
+
+    private fun randProfile(b: Profile, tfMin: Int, r: Random): Profile {
+        val calm = r3(b.calmGapPct * rl(r, 0.4, 3.0))
+        var entry = r3(b.entryGapPct * rl(r, 0.5, 3.0))
+        if (entry < calm * 1.5) entry = r3(calm * 1.5 * rl(r, 1.0, 2.0))
+        val bars = max(2, Math.round(rl(r, 2.0, 72.0) * 60.0 / tfMin).toInt())
+        val stop = if (r.nextInt(5) == 0) 0.0 else r3(b.stopLossPct * rl(r, 0.4, 2.5))
+        val priceTrail = if (r.nextInt(3) == 0) 0.0 else r3(b.stopLossPct * rl(r, 0.4, 2.0))
+        return b.copy(
+            calmGapPct = calm, calmBars = bars, entryGapPct = entry,
+            exitDropPct = r3(b.exitDropPct * rl(r, 0.4, 2.5)), stopLossPct = stop,
+            trailPct = listOf(0.0, 25.0, 35.0, 50.0)[r.nextInt(4)],
+            breakEvenPct = listOf(0.0, b.breakEvenPct, b.breakEvenPct * 2)[r.nextInt(3)],
+            priceTrailPct = priceTrail,
+            maxExtPct = listOf(0.0, b.maxExtPct * 0.5, b.maxExtPct, b.maxExtPct * 1.5)[r.nextInt(4)],
+            minVolRatio = listOf(0.0, 1.5, 2.5)[r.nextInt(3)],
+            confirmBars = listOf(0, 2, 3)[r.nextInt(3)],
+            breakHighBars = listOf(0, 3, 6)[r.nextInt(3)],
+        )
+    }
+
+    private fun randExpl(tfMin: Int, r: Random) = ExplProfile(
+        compRatio = r2(ru(r, 0.4, 1.0)),
+        calmBars = max(3, Math.round(rl(r, 2.0, 60.0) * 60.0 / tfMin).toInt()),
+        rangeMult = r2(ru(r, 1.5, 5.0)),
+        volMin = listOf(0.0, 1.5, 2.0, 3.0, 4.0)[r.nextInt(5)],
+        gapMin = listOf(0.0, 0.1, 0.2, 0.5)[r.nextInt(4)],
+        trailMult = r2(ru(r, 2.0, 6.0)),
+        timeStop = listOf(0, 8, 12, 24)[r.nextInt(4)],
+        maxRiskPct = r2(ru(r, 4.0, 12.0)),
+    )
+
+    /**
+     * Balayages : chacun tire un nouveau sous-ensemble de jetons et évalue un lot de réglages aléatoires dessus.
+     * Les meilleurs de chaque balayage sont recontrôlés sur tout le panier (période d'optimisation seulement),
+     * puis testés sur 8 autres tirages de jetons pour mesurer la robustesse. La période de validation reste intacte.
+     */
+    private suspend fun <T> randomSweep(
+        pool: List<SymData>, kSub: Int, sweeps: Int, perSweep: Int, rnd: Random,
+        gen: (Random) -> T,
+        run: (T, List<SymData>, Agg, Agg) -> Unit,
+        rep: (Float, String) -> Unit,
+    ): List<Cand<T>> {
+        val k = kSub.coerceIn(1, pool.size)
+        val seeds = LinkedHashSet<T>()
+        for (s in 0 until sweeps) {
+            currentCoroutineContext().ensureActive()
+            val sub = pool.shuffled(rnd).take(k)
+            val combos = HashSet<T>()
+            var tries = 0
+            while (combos.size < perSweep && tries < perSweep * 3) { combos.add(gen(rnd)); tries++ }
+            val res = evaluateAll(combos.toList(), { f ->
+                rep(((s + f) / sweeps) * 0.80f, "Balayage ${s + 1}/$sweeps · ${sub.size} jetons tirés au hasard · ${(f * 100).toInt()} %")
+            }) { p, a, b -> run(p, sub, a, b) }
+            res.filter { it.second > -500 }.sortedByDescending { it.second }.take(40).forEach { seeds.add(it.first) }
+        }
+        if (seeds.isEmpty()) return emptyList()
+        val glob = evaluateAll(seeds.toList(), { f -> rep(0.80f + 0.10f * f, "Contrôle sur tous les jetons : ${(f * 100).toInt()} %") }) { p, a, b ->
+            run(p, pool, a, b)
+        }
+        val fin = glob.filter { it.second > -500 }.sortedByDescending { it.second }.take(30)
+        val subs = List(8) { pool.shuffled(rnd).take(k) }
+        val out = ArrayList<Cand<T>>()
+        for ((i, f) in fin.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            var ok = 0
+            for (sub in subs) {
+                val a = Agg()
+                val b = Agg()
+                run(f.first, sub, a, b)
+                if (a.n >= 8 && a.sum / a.n > 0) ok++
+            }
+            out.add(Cand(f.first, f.second, ok / subs.size.toDouble()))
+            rep(0.90f + 0.10f * (i + 1) / fin.size, "Robustesse : ${i + 1}/${fin.size}")
+        }
+        return out
+    }
 
     /** Grille étendue autour des valeurs de référence de l'intervalle (≈ 1 500 combinaisons). */
     private fun grid(tf: String): List<Profile> {
