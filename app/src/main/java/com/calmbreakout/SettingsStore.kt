@@ -87,6 +87,7 @@ class SettingsStore(ctx: Context) {
             priceTrailPct = dbl("p.$tf.priceTrailPct", d.priceTrailPct),
             confirmBars = plain.getInt("p.$tf.confirmBars", d.confirmBars),
             breakHighBars = plain.getInt("p.$tf.breakHighBars", d.breakHighBars),
+            giveBackPct = dbl("p.$tf.giveBackPct", d.giveBackPct),
         )
     }
 
@@ -105,6 +106,7 @@ class SettingsStore(ctx: Context) {
             .putString("p.$tf.priceTrailPct", p.priceTrailPct.toString())
             .putInt("p.$tf.confirmBars", p.confirmBars)
             .putInt("p.$tf.breakHighBars", p.breakHighBars)
+            .putString("p.$tf.giveBackPct", p.giveBackPct.toString())
             .apply() // écriture en arrière-plan
     }
 

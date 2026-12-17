@@ -168,12 +168,15 @@ fun SettingsScreen(pad: PaddingValues) {
                     { NumField("Stop suiveur", s.priceTrailPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(priceTrailPct = v.coerceAtLeast(0.0)) } } },
                     { NumField("Hausse confirmée", s.confirmBars.toDouble(), "barres", Modifier.weight(1f), int = true) { v -> upd { it.copy(confirmBars = v.toInt().coerceIn(0, 3)) } } },
                 )
-                NumField("Clôture > plus haut des", s.breakHighBars.toDouble(), "clôtures", Modifier.fillMaxWidth(), int = true) { v -> upd { it.copy(breakHighBars = v.toInt().coerceIn(0, 6)) } }
+                PairRow(
+                    { NumField("Clôture > plus haut des", s.breakHighBars.toDouble(), "clôtures", Modifier.weight(1f), int = true) { v -> upd { it.copy(breakHighBars = v.toInt().coerceIn(0, 6)) } } },
+                    { NumField("Repli du gain max", s.giveBackPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(giveBackPct = v.coerceIn(0.0, 90.0)) } } },
+                )
                 Text(
                     "Suivi du pic : la sortie attend que l'écart perde ce pourcentage de son maximum, ce qui laisse courir les grosses envolées. " +
                         "Break-even : après ce gain, le stop remonte au prix d'entrée. Extension max : pas d'achat si le prix est déjà plus de X % au-dessus de l'EMA25. " +
                         "Volume min : la bougie doit dépasser X fois la moyenne des 20 précédentes. Stop suiveur : sortie si le prix recule de X % depuis son plus haut. " +
-                        "Hausse confirmée : l'écart doit croître sur N bougies de suite (max 3). Clôture > plus haut : la clôture doit dépasser les N précédentes (max 6). 0 = désactivé.",
+                        "Hausse confirmée : l'écart doit croître sur N bougies de suite (max 3). Clôture > plus haut : la clôture doit dépasser les N précédentes (max 6). Repli du gain max : sortie quand le prix a rendu ce % de son gain maximal (ex. 20 % : après +10 %, sortie à +8 %), actif dès +1 %. 0 = désactivé.",
                     color = Pal.Muted, fontSize = 12.sp
                 )
                 Text(

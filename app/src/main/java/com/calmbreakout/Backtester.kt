@@ -28,6 +28,7 @@ private const val BK25 = 2.0 / 26.0
 internal const val FEE_PCT = 0.10      // frais par côté (%)
 internal const val SLIP = 0.0005       // glissement par côté (fraction)
 private const val MIN_TRADES = 25     // en dessous, une combinaison n'est pas jugée
+internal const val GB_MIN_GAIN = 1.0  // le repli du gain ne s'active qu'après ce gain latent (%)
 private const val DIP = 3             // nb de bougies sous -seuil de calme avant de désarmer
 private val TF_MIN = mapOf("15m" to 15, "30m" to 30, "1h" to 60)
 private val MOVE_PCT = mapOf("15m" to 4.5, "30m" to 6.0, "1h" to 8.0) // hausse rapide = "mouvement" à repérer
@@ -43,7 +44,7 @@ fun describeProfile(p: Profile, tfMin: Int = 0): String {
     fun opt(v: Double, unit: String, d: Int = 1) = if (v > 0) f2(v, d) + unit else "off"
     return "calme ≤ ${f2(p.calmGapPct, 3)} % pendant ${p.calmBars} barres$hrs · entrée ≥ ${f2(p.entryGapPct, 3)} % · " +
         "repli ${f2(p.exitDropPct, 3)} % · suivi du pic ${opt(p.trailPct, " %", 0)} · stop-loss ${opt(p.stopLossPct, " %", 2)} · " +
-        "break-even ${opt(p.breakEvenPct, " %")} · stop suiveur ${opt(p.priceTrailPct, " %")} · extension max ${opt(p.maxExtPct, " %")} · " +
+        "break-even ${opt(p.breakEvenPct, " %")} · stop suiveur ${opt(p.priceTrailPct, " %")} · repli du gain ${opt(p.giveBackPct, " %", 0)} · extension max ${opt(p.maxExtPct, " %")} · " +
         "volume min ${opt(p.minVolRatio, "×")} · hausse confirmée ${if (p.confirmBars > 0) "${p.confirmBars} barres" else "off"} · " +
         "clôture > ${if (p.breakHighBars > 0) "${p.breakHighBars} clôtures" else "off"}"
 }
@@ -792,6 +793,10 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                         val l = peakP * (1 - p.priceTrailPct / 100.0)
                         if (l > stopLvl) { stopLvl = l; stopWhy = "Stop suiveur" }
                     }
+                    if (p.giveBackPct > 0 && peakP >= entry * (1 + GB_MIN_GAIN / 100.0)) {
+                        val l = peakP - (peakP - entry) * p.giveBackPct / 100.0
+                        if (l > stopLvl) { stopLvl = l; stopWhy = "Repli du gain" }
+                    }
                     if (stopLvl > 0 && d.l[i] <= stopLvl) {
                         exitP = minOf(stopLvl, d.o[i])
                         why = stopWhy
@@ -958,15 +963,18 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
 
     /** Plages larges et absolues (indépendantes des valeurs par défaut) : calmes de 0,1 % à 4 % d'écart EMA, de 2 h à 4 jours. */
     private fun randProfile(b: Profile, tfMin: Int, r: Random): Profile {
-        val calm = r3(rl(r, 0.1, 4.0))
+        // Moitié des tirages dans la zone observée sur INIT (calmes de 0,8 à 3 % d'écart, 24 à 96 h), moitié sur toute la plage.
+        val focus = r.nextBoolean()
+        val calm = r3(if (focus) ru(r, 0.8, 3.0) else rl(r, 0.1, 4.0))
         val entry = r3(minOf(15.0, calm * rl(r, 1.5, 8.0)))
-        val bars = max(2, Math.round(rl(r, 2.0, 96.0) * 60.0 / tfMin).toInt())
+        val bars = max(2, Math.round((if (focus) ru(r, 24.0, 96.0) else rl(r, 2.0, 96.0)) * 60.0 / tfMin).toInt())
         val stop = if (r.nextInt(5) == 0) 0.0 else r3(rl(r, 1.0, 12.0))
         val priceTrail = if (r.nextInt(3) == 0) 0.0 else r3(rl(r, 1.0, 12.0))
         return b.copy(
             calmGapPct = calm, calmBars = bars, entryGapPct = entry,
             exitDropPct = r3(rl(r, 0.15, 6.0)), stopLossPct = stop,
-            trailPct = listOf(0.0, 25.0, 35.0, 50.0, 70.0)[r.nextInt(5)],
+            trailPct = listOf(0.0, 15.0, 20.0, 25.0, 35.0, 50.0, 70.0)[r.nextInt(7)],
+            giveBackPct = listOf(0.0, 0.0, 10.0, 15.0, 20.0, 25.0, 30.0)[r.nextInt(7)],
             breakEvenPct = listOf(0.0, 1.0, 2.0, 3.0, 5.0)[r.nextInt(5)],
             priceTrailPct = priceTrail,
             maxExtPct = listOf(0.0, 3.0, 5.0, 8.0, 12.0)[r.nextInt(5)],
@@ -1027,19 +1035,21 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 run(f.first, sub, a, b)
                 if (a.n >= 8 && a.sum / a.n > 0) ok++
             }
-            out.add(Cand(f.first, f.second, ok / subs.size.toDouble()))
+            val rob = ok / subs.size.toDouble()
+            // Note ajustée : un bon score ne compte que s'il tient sur d'autres tirages de jetons.
+            out.add(Cand(f.first, if (f.second > 0) f.second * (0.25 + 0.75 * rob) else f.second, rob))
             rep(0.90f + 0.10f * (i + 1) / fin.size, "Robustesse : ${i + 1}/${fin.size}")
         }
-        return out
+        return out.sortedByDescending { it.score }
     }
 
     /** Grille étendue autour des valeurs de référence de l'intervalle (≈ 1 500 combinaisons). */
     private fun grid(tf: String): List<Profile> {
         val b = Profiles.defaults(tf)
-        val calms = listOf(0.5, 0.75, 1.0, 1.5, 2.0).map { b.calmGapPct * it }
+        val calms = listOf(0.5, 1.0, 2.0).map { b.calmGapPct * it } + listOf(1.0, 2.0, 3.0)
         val tfMin = TF_MIN[tf] ?: 15
-        val bars = listOf(4, 8, 12, 24, 48).map { h -> max(2, h * 60 / tfMin) }.distinct()
-        val entries = listOf(0.6, 0.8, 1.0, 1.25, 1.6, 2.0).map { b.entryGapPct * it }
+        val bars = listOf(4, 12, 24, 48, 72).map { h -> max(2, h * 60 / tfMin) }.distinct()
+        val entries = listOf(0.6, 1.0, 1.6, 2.0).map { b.entryGapPct * it } + listOf(2.0, 3.0, 5.0, 8.0)
         val exits = listOf(0.5, 0.75, 1.0, 1.5).map { b.exitDropPct * it }
         val stops = listOf(0.0, 0.67, 1.0, 1.5).map { b.stopLossPct * it }
         val out = ArrayList<Profile>()
@@ -1065,13 +1075,13 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         return out
     }
 
-    /** Étape sorties : suivi du pic, break-even, stop suiveur sur le prix (36 variantes). */
+    /** Étape sorties : suivi du pic, break-even, stop suiveur sur le prix (108 variantes). */
     private fun exitVariants(p: Profile, tf: String): List<Profile> {
         val b = Profiles.defaults(tf)
         val out = ArrayList<Profile>()
-        for (t in listOf(0.0, 25.0, 35.0, 50.0)) for (be in listOf(0.0, b.breakEvenPct, b.breakEvenPct * 2)) {
-            for (pt in listOf(0.0, b.stopLossPct * 0.8, b.stopLossPct * 1.2)) {
-                out.add(p.copy(trailPct = t, breakEvenPct = be, priceTrailPct = r3(pt)))
+        for (t in listOf(0.0, 20.0, 35.0, 50.0)) for (be in listOf(0.0, b.breakEvenPct, b.breakEvenPct * 2)) {
+            for (pt in listOf(0.0, b.stopLossPct * 0.8, b.stopLossPct * 1.2)) for (gb in listOf(0.0, 15.0, 20.0)) {
+                out.add(p.copy(trailPct = t, breakEvenPct = be, priceTrailPct = r3(pt), giveBackPct = gb))
             }
         }
         return out

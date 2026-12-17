@@ -551,6 +551,10 @@ class Engine(private val app: Context) {
                 val l = ref * (1 - s.priceTrailPct / 100.0)
                 if (l > stopLevel) { stopLevel = l; stopWhy = "Stop suiveur" }
             }
+            if (s.giveBackPct > 0 && ref >= p.entryPrice * (1 + GB_MIN_GAIN / 100.0)) {
+                val l = ref - (ref - p.entryPrice) * s.giveBackPct / 100.0
+                if (l > stopLevel) { stopLevel = l; stopWhy = "Repli du gain" }
+            }
             // Le repli toléré grandit avec le pic : on laisse courir les grosses envolées.
             val drop = maxOf(s.exitDropPct, p.peakGap * s.trailPct / 100.0)
             val reason: String? = when {

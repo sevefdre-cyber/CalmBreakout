@@ -34,6 +34,7 @@ data class Settings(
     val priceTrailPct: Double = 0.0, // stop suiveur : % sous le plus haut atteint (0 = off)
     val confirmBars: Int = 0,        // nb de bougies consécutives à écart croissant exigées (0 = off, max 3)
     val breakHighBars: Int = 0,      // la clôture doit dépasser les N clôtures précédentes (0 = off, max 6)
+    val giveBackPct: Double = 0.0,   // sortie : on rend au plus ce % du gain latent maximal du prix (0 = off)
     val minVolume24h: Double = 200_000.0,
     val minPrice: Double = 0.0,      // 0 = pas de limite
     val maxPrice: Double = 0.0,      // 0 = pas de limite
@@ -56,6 +57,7 @@ data class Profile(
     val priceTrailPct: Double = 0.0,
     val confirmBars: Int = 0,
     val breakHighBars: Int = 0,
+    val giveBackPct: Double = 0.0,
 )
 
 object Profiles {
@@ -69,14 +71,14 @@ object Profiles {
 
 fun Settings.profile() = Profile(
     calmGapPct, calmBars, entryGapPct, exitDropPct, stopLossPct, cooldownMin,
-    trailPct, breakEvenPct, maxExtPct, minVolRatio, priceTrailPct, confirmBars, breakHighBars
+    trailPct, breakEvenPct, maxExtPct, minVolRatio, priceTrailPct, confirmBars, breakHighBars, giveBackPct
 )
 
 fun Settings.withProfile(p: Profile) = copy(
     calmGapPct = p.calmGapPct, calmBars = p.calmBars, entryGapPct = p.entryGapPct,
     exitDropPct = p.exitDropPct, stopLossPct = p.stopLossPct, cooldownMin = p.cooldownMin,
     trailPct = p.trailPct, breakEvenPct = p.breakEvenPct, maxExtPct = p.maxExtPct, minVolRatio = p.minVolRatio,
-    priceTrailPct = p.priceTrailPct, confirmBars = p.confirmBars, breakHighBars = p.breakHighBars
+    priceTrailPct = p.priceTrailPct, confirmBars = p.confirmBars, breakHighBars = p.breakHighBars, giveBackPct = p.giveBackPct
 )
 
 data class SymbolView(

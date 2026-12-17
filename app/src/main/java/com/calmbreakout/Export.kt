@@ -89,7 +89,7 @@ private fun resJson(r: BtTf, res: BtResult, rank: Int): JSONObject {
                 .put("repli_pct", p.exitDropPct).put("suivi_pic_pct", p.trailPct).put("stop_loss_pct", p.stopLossPct)
                 .put("break_even_pct", p.breakEvenPct).put("stop_suiveur_pct", p.priceTrailPct)
                 .put("extension_max_pct", p.maxExtPct).put("volume_min", p.minVolRatio)
-                .put("hausse_confirmee", p.confirmBars).put("cloture_sup", p.breakHighBars)
+                .put("hausse_confirmee", p.confirmBars).put("cloture_sup", p.breakHighBars).put("repli_gain_pct", p.giveBackPct)
         )
     } else {
         o.put(
