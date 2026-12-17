@@ -114,7 +114,28 @@ class SymState(val symbol: String) {
     private var volPos = 0
     private var volSum = 0.0
 
-    fun closeBar(close: Double, vol: Double, s: Settings) {
+    // Historique des clôtures et volumes : permet de recalculer le calme sans attendre de nouvelles bougies.
+    private val hc = ArrayList<Double>()
+    private val hv = ArrayList<Double>()
+    var catching = false                      // rattrapage des bougies manquées en cours
+    val buffer = ArrayList<Candle>()          // bougies clôturées reçues pendant le rattrapage
+
+    /** Rejoue tout l'historique avec les seuils actuels (calme, armement) : aucune attente de nouvelles bougies. */
+    fun replay(s: Settings) {
+        ema7 = Double.NaN; ema25 = Double.NaN
+        calm = 0; armed = false; sinceCalm = 0; bars = 0; dip = 0
+        gap = 0.0; prevGap = 0.0; liveGap = 0.0; extClosed = 0.0; volRatio = 0.0
+        volN = 0; volPos = 0; volSum = 0.0
+        gh.fill(0.0); ch.fill(0.0); vols.fill(0.0)
+        for (i in 0 until hc.size) closeBar(hc[i], hv[i], s, false)
+    }
+
+    fun closeBar(close: Double, vol: Double, s: Settings, record: Boolean = true) {
+        if (record) {
+            hc.add(close)
+            hv.add(vol)
+            if (hc.size > 1500) repeat(300) { hc.removeAt(0); hv.removeAt(0) }
+        }
         ema7 = if (ema7.isNaN()) close else close * K7 + ema7 * (1 - K7)
         ema25 = if (ema25.isNaN()) close else close * K25 + ema25 * (1 - K25)
         bars++
@@ -239,6 +260,16 @@ class Engine(private val app: Context) {
         scope.launch {
             store.flow.map { it.timeframe to it.realMarketData }.distinctUntilChanged().drop(1).collect {
                 if (running.value) restart()
+            }
+        }
+        // Seuils de calme modifiés : on recalcule l'état de chaque jeton depuis l'historique déjà chargé.
+        scope.launch {
+            store.flow.map { it.calmGapPct to it.calmBars }.distinctUntilChanged().drop(1).collect {
+                if (running.value && states.isNotEmpty()) {
+                    val cur = store.flow.value
+                    states.values.forEach { st -> st.replay(cur) }
+                    log("Seuils de calme modifiés : état recalculé depuis l'historique (${states.size} jetons)")
+                }
             }
         }
         files.loadPositions().forEach { open[it.symbol] = it }
@@ -381,37 +412,108 @@ class Engine(private val app: Context) {
         }
     }
 
+    /** Nombre de bougies d'historique à charger : la durée de calme exigée + de quoi chauffer les EMA. */
+    private fun seedBars(s: Settings) = (s.calmBars + 150).coerceIn(250, 1000)
+
+    /**
+     * Charge l'historique de chaque jeton et le rejoue bougie par bougie : le calme déjà atteint dans le passé
+     * (et l'armement) est connu dès le démarrage, sans attendre de nouvelles bougies.
+     */
     private suspend fun seed(symbols: List<String>, s: Settings, rest: String) = coroutineScope {
         val sem = Semaphore(6)
+        val depth = seedBars(s)
         var done = 0
+        var failed = 0
         symbols.map { sym ->
             async {
                 sem.withPermit {
-                    try {
-                        val ks = api.closedKlines(rest, sym, s.timeframe, 150)
-                        val st = states[sym]
-                        if (st != null) for (k in ks) {
-                            st.closeBar(k.close, k.vol, s)
-                            st.lastOpenTime = k.openTime
-                            st.price = k.close
+                    var ks: List<Candle>? = null
+                    for (attempt in 0..1) {
+                        try {
+                            ks = api.closedKlines(rest, sym, s.timeframe, depth)
+                            break
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            if (attempt == 0) delay(800)
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
+                    }
+                    val st = states[sym]
+                    if (ks == null) failed++
+                    else if (st != null) for (k in ks) {
+                        st.closeBar(k.close, k.vol, s)
+                        st.lastOpenTime = k.openTime
+                        st.price = k.close
                     }
                     done++
                     if (done % 20 == 0 || done == symbols.size) status.value = "Initialisation… $done/${symbols.size}"
                 }
             }
         }.awaitAll()
+        val ready = states.values.filter { it.bars > 0 }
+        log(
+            "Historique rejoué : ${ready.size}/${symbols.size} jetons sur $depth bougies · calme déjà atteint (≥ ${s.calmBars} barres) : " +
+                "${ready.count { it.calm >= s.calmBars }} · armés : ${ready.count { it.armed }}" +
+                if (failed > 0) " · $failed jeton(s) sans historique (rattrapage au fil des bougies)" else ""
+        )
+    }
+
+    /** Récupère par REST les bougies manquées (coupure réseau, veille, écart entre le chargement et le flux) puis applique celles reçues entre-temps. */
+    private fun catchUp(st: SymState) {
+        scope.launch {
+            try {
+                val s = store.flow.value
+                val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
+                val tfMs = tfMinutes(s.timeframe) * 60_000L
+                val first = st.buffer.firstOrNull()
+                val need = if (st.lastOpenTime == 0L || first == null) seedBars(s)
+                else ((first.openTime - st.lastOpenTime) / tfMs).toInt() + 2
+                val ks = api.closedKlines(rest, st.symbol, s.timeframe, need.coerceIn(2, 1000))
+                for (k in ks) if (k.openTime > st.lastOpenTime) {
+                    st.closeBar(k.close, k.vol, s)
+                    st.lastOpenTime = k.openTime
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // réseau indisponible : on applique les bougies reçues, avec un trou possible
+            } finally {
+                val s = store.flow.value
+                val pending = st.buffer.toList()
+                st.buffer.clear()
+                st.catching = false
+                var applied = false
+                for (c in pending) if (c.openTime > st.lastOpenTime) {
+                    st.lastOpenTime = c.openTime
+                    st.closeBar(c.close, c.vol, s)
+                    applied = true
+                }
+                if (applied) {
+                    st.updateLive(st.price)
+                    manage(st, true, s)
+                }
+            }
+        }
     }
 
     private fun handle(c: Candle) {
         val st = states[c.symbol] ?: return
         val s = store.flow.value
         st.price = c.close
+        if (st.catching) {
+            if (c.closed && c.openTime > st.lastOpenTime) st.buffer.add(c)
+            return
+        }
         if (c.closed) {
             if (c.openTime <= st.lastOpenTime) return
+            val tfMs = tfMinutes(s.timeframe) * 60_000L
+            if (st.lastOpenTime == 0L || c.openTime - st.lastOpenTime > tfMs) {
+                // Bougie(s) manquée(s) : on rattrape l'historique avant de continuer le calcul.
+                st.catching = true
+                st.buffer.add(c)
+                catchUp(st)
+                return
+            }
             st.lastOpenTime = c.openTime
             st.closeBar(c.close, c.vol, s)
         }

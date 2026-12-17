@@ -26,6 +26,12 @@ Onglet **Backtest** : télécharge l'historique (jusqu'à 3 000 bougies × 60 je
 que le scanner, puis cherche les meilleurs seuils (grille d'environ 1 500 combinaisons + affinage local) pour 15m, 30m et 1h.
 Les 70 % les plus anciens servent à choisir, les 30 % récents à valider. « Appliquer » enregistre les seuils pour l'intervalle.
 
+## Calme calculé dès le démarrage
+Au lancement du scan, l'historique de chaque jeton (durée de calme exigée + 150 bougies de chauffe des EMA, 250 à 1 000 bougies) est chargé et rejoué :
+le calme déjà atteint dans le passé et l'armement sont connus tout de suite, sans attendre de nouvelles bougies. Si des bougies sont manquées
+(coupure réseau, veille, écart entre le chargement et le flux), elles sont rattrapées par REST avant de continuer. Si vous modifiez l'écart ou la durée de calme
+dans Réglages, l'état de tous les jetons est recalculé depuis l'historique, sans redémarrer le scan.
+
 ## Recherche aléatoire (100 000+ combinaisons)
 Backtest > « Recherche des seuils » > **Aléatoire (balayages)** : 20 k à 500 k combinaisons de seuils tirées au hasard (calme, barres, entrée, repli,
 stops, filtres). Le calcul est découpé en **balayages** ; à chacun, la liste de jetons est **retirée au hasard** dans un panier (100 à 250 jetons
