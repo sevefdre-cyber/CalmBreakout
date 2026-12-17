@@ -80,7 +80,7 @@ fun SettingsScreen(pad: PaddingValues) {
         item { ScreenTitle("Réglages", "Les clés sont chiffrées sur l'appareil") }
 
         item {
-            Section("API testnet Binance", "Clés HMAC_SHA256 créées sur testnet.binance.vision") {
+            Section("API Demo Binance", "Clés HMAC_SHA256 créées sur demo.binance.com (Demo Trading)") {
                 if (BuildConfig.BINANCE_API_KEY.isNotBlank()) {
                     Text(
                         "Clés fournies au build (.env). Un champ saisi ici les remplace ; vide, elles redeviennent actives.",
@@ -122,7 +122,7 @@ fun SettingsScreen(pad: PaddingValues) {
             Section("Source des données", "Un changement redémarre le scan automatiquement") {
                 ToggleRow(
                     "Marché réel (flux public)",
-                    "Signaux calculés sur les vrais cours Binance, ordres envoyés à la testnet",
+                    "Signaux calculés sur les vrais cours Binance, ordres envoyés à Binance Demo",
                     s.realMarketData
                 ) { v -> upd { it.copy(realMarketData = v) } }
             }
@@ -228,7 +228,7 @@ fun SettingsScreen(pad: PaddingValues) {
                 )
                 Text(
                     "Un jeton « toujours inclus » échappe au filtre des stablecoins (utile si un jeton à prix variable porte un nom de stablecoin). " +
-                        "Tous les jetons USDT du marché sont scannés ; ceux absents de la testnet restent en surveillance seule, sans ordre.",
+                        "Tous les jetons USDT du marché sont scannés ; ceux absents du mode Demo restent en surveillance seule, sans ordre.",
                     color = Pal.Muted, fontSize = 12.sp
                 )
                 Text(

@@ -227,7 +227,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 val base = symbolRaw.trim().uppercase().replace("/", "")
                 require(base.isNotEmpty()) { "Saisissez un jeton (ex. INIT)" }
                 val sym = if (base.endsWith("USDT")) base else base + "USDT"
-                val rest = if (store.flow.value.realMarketData) Api.REAL_REST else Api.TEST_REST
+                val rest = if (store.flow.value.realMarketData) Api.REAL_REST else Api.DEMO_REST
                 val raw = api.history(rest, sym, tf, depth)
                 require(raw.c.size >= 50) { "Historique insuffisant pour $sym en $tf" }
                 ui.update { it.copy(progress = 0.7f, message = "Calcul des indicateurs…") }
@@ -347,7 +347,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 val base = symbolRaw.trim().uppercase().replace("/", "")
                 require(base.isNotEmpty()) { "Saisissez un jeton (ex. ALGO)" }
                 val sym = if (base.endsWith("USDT")) base else base + "USDT"
-                val rest = if (store.flow.value.realMarketData) Api.REAL_REST else Api.TEST_REST
+                val rest = if (store.flow.value.realMarketData) Api.REAL_REST else Api.DEMO_REST
                 val raw = api.history(rest, sym, tf, depth)
                 require(raw.c.size >= 200) { "Historique insuffisant pour $sym en $tf" }
                 ui.update { it.copy(progress = 0.7f, message = "Simulation…") }
@@ -666,7 +666,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
         val key = "$tf|$depth|$nSym|$mode|${s.realMarketData}|${s.minPrice}|${s.maxPrice}|${s.excluded}|${s.forced}|${s.minVolume24h}"
         cache[key]?.let { return it }
 
-        val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
+        val rest = if (s.realMarketData) Api.REAL_REST else Api.DEMO_REST
         onProgress(0f, "Sélection des jetons…")
         Universe.refreshDelistings(api)
         val excl = Universe.parseExcluded(s.excluded)

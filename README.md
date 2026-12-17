@@ -1,7 +1,7 @@
 # Calm Breakout (Android)
 
 Scanner de jetons spot Binance (hors stablecoins) qui repère les phases de calme
-(EMA7 et EMA25 quasi superposées) et trade la cassure sur la **testnet**.
+(EMA7 et EMA25 quasi superposées) et trade la cassure sur **Binance Demo Trading** (demo.binance.com).
 
 ## Compiler avec GitHub Actions
 1. Créez un dépôt GitHub et poussez ce dossier à la racine.
@@ -9,7 +9,7 @@ Scanner de jetons spot Binance (hors stablecoins) qui repère les phases de calm
 3. En fin d'exécution, téléchargez l'artifact **CalmBreakout-debug-apk** et installez l'APK.
 
 ## Première utilisation
-1. Créez des clés sur https://testnet.binance.vision (connexion GitHub) et alimentez le compte testnet.
+1. Connectez-vous sur https://demo.binance.com (Demo Trading), créez des clés HMAC_SHA256 dans la gestion des API, et réinitialisez le solde fictif si besoin.
 2. Réglages > saisissez les clés > *Tester la connexion*.
 3. Scan > *Démarrer le scan*. Acceptez les notifications et l'exemption de batterie.
 
@@ -18,7 +18,7 @@ Scanner de jetons spot Binance (hors stablecoins) qui repère les phases de calm
 - Option `.env` (build local) : copiez `.env.example` en `.env` et remplissez-le. Le fichier est ignoré par git.
 - Option GitHub Secrets : ajoutez `BINANCE_API_KEY` et `BINANCE_API_SECRET` dans Settings > Secrets > Actions.
   Ils ne sont injectés que si le dépôt est **privé**.
-- Une valeur injectée au build est contenue dans l'APK : réservez-la aux clés **testnet** (fonds fictifs).
+- Une valeur injectée au build est contenue dans l'APK : réservez-la aux clés **Demo Trading** (fonds fictifs).
   Ne mettez jamais de clés Binance réelles dans `.env`.
 
 ## Backtest et optimisation

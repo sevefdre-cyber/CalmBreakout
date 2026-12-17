@@ -17,8 +17,8 @@ class Api(private val client: OkHttpClient) {
     companion object {
         const val REAL_REST = "https://api.binance.com"
         const val REAL_WS = "wss://stream.binance.com:9443/stream"
-        const val TEST_REST = "https://testnet.binance.vision"
-        const val TEST_WS = "wss://stream.testnet.binance.vision/stream"
+        const val DEMO_REST = "https://demo-api.binance.com"
+        const val DEMO_WS = "wss://demo-stream.binance.com/stream"
     }
 
     private var timeOffset = 0L
@@ -42,7 +42,7 @@ class Api(private val client: OkHttpClient) {
     private suspend fun get(url: String): String = exec(Request.Builder().url(url).build())
 
     suspend fun syncTime() {
-        val t = JSONObject(get("$TEST_REST/api/v3/time")).getLong("serverTime")
+        val t = JSONObject(get("$DEMO_REST/api/v3/time")).getLong("serverTime")
         timeOffset = t - System.currentTimeMillis()
         synced = true
     }
@@ -61,9 +61,9 @@ class Api(private val client: OkHttpClient) {
         }
     }
 
-    /** Règles de trading de la testnet (paires USDT en statut TRADING). */
-    suspend fun testnetRules(): Map<String, SymbolRule> {
-        val arr = JSONObject(get("$TEST_REST/api/v3/exchangeInfo")).getJSONArray("symbols")
+    /** Règles de trading du mode Demo (paires USDT en statut TRADING). */
+    suspend fun demoRules(): Map<String, SymbolRule> {
+        val arr = JSONObject(get("$DEMO_REST/api/v3/exchangeInfo")).getJSONArray("symbols")
         val out = HashMap<String, SymbolRule>()
         for (i in 0 until arr.length()) {
             val s = arr.getJSONObject(i)
@@ -166,12 +166,12 @@ class Api(private val client: OkHttpClient) {
     }
 
     private suspend fun signed(method: String, path: String, params: Map<String, String>, s: Settings): String {
-        require(s.apiKey.isNotBlank() && s.apiSecret.isNotBlank()) { "Clés API testnet manquantes" }
+        require(s.apiKey.isNotBlank() && s.apiSecret.isNotBlank()) { "Clés API Demo manquantes" }
         if (!synced) runCatching { syncTime() }
         val ts = System.currentTimeMillis() + timeOffset
         val q = (params + mapOf("recvWindow" to "10000", "timestamp" to ts.toString()))
             .entries.joinToString("&") { "${it.key}=${it.value}" }
-        val url = "$TEST_REST/api/v3/$path?$q&signature=${hmac(q, s.apiSecret)}"
+        val url = "$DEMO_REST/api/v3/$path?$q&signature=${hmac(q, s.apiSecret)}"
         val b = Request.Builder().url(url).header("X-MBX-APIKEY", s.apiKey)
         val req = if (method == "POST") b.post("".toRequestBody()).build() else b.get().build()
         return exec(req)

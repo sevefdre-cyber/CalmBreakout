@@ -53,7 +53,7 @@ fun TradeScreen(pad: PaddingValues) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item { ScreenTitle("Trade", "Ordres exécutés sur la testnet Binance") }
+        item { ScreenTitle("Trade", "Ordres exécutés sur Binance Demo Trading") }
         item {
             AppCard {
                 Text("Solde disponible", color = Pal.Muted, fontSize = 13.sp)
@@ -97,7 +97,7 @@ fun TradeScreen(pad: PaddingValues) {
         AlertDialog(
             onDismissRequest = { toClose = null },
             title = { Text("Clôturer $sym ?") },
-            text = { Text("La position sera vendue au marché sur la testnet.") },
+            text = { Text("La position sera vendue au marché sur Binance Demo.") },
             confirmButton = { TextButton(onClick = { e.manualClose(sym); toClose = null }) { Text("Clôturer", color = Pal.Red) } },
             dismissButton = { TextButton(onClick = { toClose = null }) { Text("Annuler") } },
             containerColor = Pal.CardHi

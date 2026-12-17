@@ -335,7 +335,7 @@ class Engine(private val app: Context) {
         if (k.isBlank() || sec.isBlank()) return "Échec : clé API ou clé secrète vide."
         if (sec.contains("BEGIN") || sec.contains("PRIVATE")) {
             return "Échec : une clé privée Ed25519 a été détectée. L'app utilise des clés HMAC_SHA256 : " +
-                "sur testnet.binance.vision, choisissez « Generate HMAC_SHA256 Key »."
+                "sur demo.binance.com (Demo Trading → Gestion des API), choisissez « Generate HMAC_SHA256 Key »."
         }
         if (k == sec) return "Échec : la clé API et la clé secrète sont identiques."
         return try {
@@ -346,8 +346,8 @@ class Engine(private val app: Context) {
         } catch (e: Exception) {
             val m = e.message ?: "erreur inconnue"
             if (m.contains("-2015") || m.contains("Invalid API-key", ignoreCase = true)) {
-                "Échec : clé refusée par testnet.binance.vision ($m).\n" +
-                    "Vérifiez : 1) clés créées sur testnet.binance.vision (pas binance.com, ni Demo Trading, ni Futures Testnet) ; " +
+                "Échec : clé refusée par demo-api.binance.com ($m).\n" +
+                    "Vérifiez : 1) clés créées sur demo.binance.com (Demo Trading, pas le compte réel binance.com, ni testnet.binance.vision, ni Futures) ; " +
                     "2) type HMAC_SHA256, pas Ed25519 ; 3) clé et secret non inversés, sans espace ni retour à la ligne. " +
                     "Longueurs actuelles : ${k.length} / ${sec.length} (attendu : 64 / 64)."
             } else {
@@ -369,12 +369,12 @@ class Engine(private val app: Context) {
         states.clear()
         while (candles.tryReceive().isSuccess) { /* vider */ }
 
-        status.value = "Synchronisation de la testnet…"
+        status.value = "Synchronisation du mode Demo…"
         api.syncTime()
-        rules = api.testnetRules()
-        log("Testnet : ${rules.size} paires USDT négociables")
+        rules = api.demoRules()
+        log("Demo : ${rules.size} paires USDT négociables")
 
-        val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
+        val rest = if (s.realMarketData) Api.REAL_REST else Api.DEMO_REST
         status.value = "Chargement des marchés…"
         val nDel = Universe.refreshDelistings(api)
         log("Délistages exclus : ${Universe.delisted.value.sorted().joinToString(", ")}" + if (nDel > 0) " ($nDel lus sur Binance)" else " (liste intégrée)")
@@ -395,13 +395,13 @@ class Engine(private val app: Context) {
             states[t.symbol] = SymState(t.symbol).also { it.price = t.price; it.volume24h = t.quoteVolume }
         }
         val watchOnly = states.keys.count { it !in rules }
-        log("${states.size} jetons à surveiller (${if (s.realMarketData) "marché réel" else "testnet"}, ${s.timeframe})" +
-            if (watchOnly > 0) " dont $watchOnly absents de la testnet (surveillance seule)" else "")
+        log("${states.size} jetons à surveiller (${if (s.realMarketData) "marché réel" else "demo"}, ${s.timeframe})" +
+            if (watchOnly > 0) " dont $watchOnly absents du mode Demo (surveillance seule)" else "")
 
         seed(universe.map { it.symbol }, s, rest)
 
         status.value = "Connexion WebSocket…"
-        val wsUrl = if (s.realMarketData) Api.REAL_WS else Api.TEST_WS
+        val wsUrl = if (s.realMarketData) Api.REAL_WS else Api.DEMO_WS
         stream.start(wsUrl, states.keys.map { "${it.lowercase()}@kline_${s.timeframe}" })
         status.value = "Scan actif · ${states.size} jetons"
 
@@ -463,7 +463,7 @@ class Engine(private val app: Context) {
         scope.launch {
             try {
                 val s = store.flow.value
-                val rest = if (s.realMarketData) Api.REAL_REST else Api.TEST_REST
+                val rest = if (s.realMarketData) Api.REAL_REST else Api.DEMO_REST
                 val tfMs = tfMinutes(s.timeframe) * 60_000L
                 val first = st.buffer.firstOrNull()
                 val need = if (st.lastOpenTime == 0L || first == null) seedBars(s)
@@ -584,14 +584,14 @@ class Engine(private val app: Context) {
         st.lastTrade = System.currentTimeMillis()
         val rule = rules[sym]
         if (rule == null) {
-            log("Cassure détectée sur $sym : jeton absent de la testnet, aucun ordre (surveillance seule)")
-            Notifier.trade(app, 100 + abs(sym.hashCode() % 1000), "Signal · $sym", "Cassure détectée, mais $sym n'existe pas sur la testnet : aucun ordre passé.")
+            log("Cassure détectée sur $sym : jeton absent du mode Demo, aucun ordre (surveillance seule)")
+            Notifier.trade(app, 100 + abs(sym.hashCode() % 1000), "Signal · $sym", "Cassure détectée, mais $sym n'existe pas sur le mode Demo : aucun ordre passé.")
             return
         }
         if (s.apiKey.isBlank() || s.apiSecret.isBlank()) {
             if (!keyWarned) {
                 keyWarned = true
-                log("Signal sur $sym ignoré : clés API testnet absentes")
+                log("Signal sur $sym ignoré : clés API Demo absentes")
             }
             return
         }
@@ -627,8 +627,8 @@ class Engine(private val app: Context) {
         scope.launch {
             try {
                 val s = store.flow.value
-                val rule = rules[p.symbol] ?: api.testnetRules().also { rules = it }[p.symbol]
-                    ?: throw IllegalStateException("paire introuvable sur la testnet")
+                val rule = rules[p.symbol] ?: api.demoRules().also { rules = it }[p.symbol]
+                    ?: throw IllegalStateException("paire introuvable sur le mode Demo")
                 val qty = BigDecimal.valueOf(p.qty).divide(rule.step, 0, RoundingMode.DOWN).multiply(rule.step)
                 require(qty.signum() > 0 && qty >= rule.minQty) { "quantité trop faible pour être vendue" }
                 val r = api.marketSell(s, p.symbol, rule.base, qty)
