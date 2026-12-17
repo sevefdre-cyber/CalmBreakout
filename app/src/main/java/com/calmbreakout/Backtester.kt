@@ -956,21 +956,21 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
     private fun rl(r: Random, lo: Double, hi: Double) = Math.exp(ru(r, Math.log(lo), Math.log(hi)))
     private fun r2(x: Double) = Math.round(x * 100.0) / 100.0
 
+    /** Plages larges et absolues (indépendantes des valeurs par défaut) : calmes de 0,1 % à 4 % d'écart EMA, de 2 h à 4 jours. */
     private fun randProfile(b: Profile, tfMin: Int, r: Random): Profile {
-        val calm = r3(b.calmGapPct * rl(r, 0.4, 3.0))
-        var entry = r3(b.entryGapPct * rl(r, 0.5, 3.0))
-        if (entry < calm * 1.5) entry = r3(calm * 1.5 * rl(r, 1.0, 2.0))
-        val bars = max(2, Math.round(rl(r, 2.0, 72.0) * 60.0 / tfMin).toInt())
-        val stop = if (r.nextInt(5) == 0) 0.0 else r3(b.stopLossPct * rl(r, 0.4, 2.5))
-        val priceTrail = if (r.nextInt(3) == 0) 0.0 else r3(b.stopLossPct * rl(r, 0.4, 2.0))
+        val calm = r3(rl(r, 0.1, 4.0))
+        val entry = r3(minOf(15.0, calm * rl(r, 1.5, 8.0)))
+        val bars = max(2, Math.round(rl(r, 2.0, 96.0) * 60.0 / tfMin).toInt())
+        val stop = if (r.nextInt(5) == 0) 0.0 else r3(rl(r, 1.0, 12.0))
+        val priceTrail = if (r.nextInt(3) == 0) 0.0 else r3(rl(r, 1.0, 12.0))
         return b.copy(
             calmGapPct = calm, calmBars = bars, entryGapPct = entry,
-            exitDropPct = r3(b.exitDropPct * rl(r, 0.4, 2.5)), stopLossPct = stop,
-            trailPct = listOf(0.0, 25.0, 35.0, 50.0)[r.nextInt(4)],
-            breakEvenPct = listOf(0.0, b.breakEvenPct, b.breakEvenPct * 2)[r.nextInt(3)],
+            exitDropPct = r3(rl(r, 0.15, 6.0)), stopLossPct = stop,
+            trailPct = listOf(0.0, 25.0, 35.0, 50.0, 70.0)[r.nextInt(5)],
+            breakEvenPct = listOf(0.0, 1.0, 2.0, 3.0, 5.0)[r.nextInt(5)],
             priceTrailPct = priceTrail,
-            maxExtPct = listOf(0.0, b.maxExtPct * 0.5, b.maxExtPct, b.maxExtPct * 1.5)[r.nextInt(4)],
-            minVolRatio = listOf(0.0, 1.5, 2.5)[r.nextInt(3)],
+            maxExtPct = listOf(0.0, 3.0, 5.0, 8.0, 12.0)[r.nextInt(5)],
+            minVolRatio = listOf(0.0, 1.5, 2.5, 4.0)[r.nextInt(4)],
             confirmBars = listOf(0, 2, 3)[r.nextInt(3)],
             breakHighBars = listOf(0, 3, 6)[r.nextInt(3)],
         )
@@ -978,7 +978,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
 
     private fun randExpl(tfMin: Int, r: Random) = ExplProfile(
         compRatio = r2(ru(r, 0.4, 1.0)),
-        calmBars = max(3, Math.round(rl(r, 2.0, 60.0) * 60.0 / tfMin).toInt()),
+        calmBars = max(3, Math.round(rl(r, 2.0, 96.0) * 60.0 / tfMin).toInt()),
         rangeMult = r2(ru(r, 1.5, 5.0)),
         volMin = listOf(0.0, 1.5, 2.0, 3.0, 4.0)[r.nextInt(5)],
         gapMin = listOf(0.0, 0.1, 0.2, 0.5)[r.nextInt(4)],
