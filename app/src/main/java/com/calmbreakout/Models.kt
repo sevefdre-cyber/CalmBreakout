@@ -37,7 +37,8 @@ data class Settings(
     val giveBackPct: Double = 0.0,   // sortie : on rend au plus ce % du gain latent maximal du prix (0 = off)
     val momBars: Int = 3,            // filtre de momentum : nombre de bougies mesurées (0 = off, max 6)
     val momPct: Double = 2.8,        // le prix doit avoir gagné au moins ce % sur ces bougies pour autoriser l'ordre (0 = off)
-    val fpvWindowSec: Int = 1,       // sortie FPV : nombre de dernières secondes comparées, 1 = la dernière seconde (0 = off, sortie par écart EMA)
+    val fpvConfirm: Int = 2,         // sortie FPV : nombre de secondes de suite où FPVa < FPVv avant de sortir (1 = dès la première)
+    val fpvWindowSec: Int = 5,       // sortie FPV : nombre de dernières secondes comparées (5 par défaut ; 0 = off, sortie par écart EMA)
     val minVolume24h: Double = 200_000.0,
     val minPrice: Double = 0.0,      // 0 = pas de limite
     val maxPrice: Double = 0.0,      // 0 = pas de limite
@@ -166,4 +167,4 @@ data class Ticker(val symbol: String, val price: Double, val quoteVolume: Double
 
 class RawBars(val t: LongArray, val o: DoubleArray, val h: DoubleArray, val l: DoubleArray, val c: DoubleArray, val v: DoubleArray)
 
-data class OrderResult(val grossQty: Double, val netQty: Double, val quote: Double)
+data class OrderResult(val grossQty: Double, val netQty: Double, val quote: Double, val feeQuote: Double = 0.0)

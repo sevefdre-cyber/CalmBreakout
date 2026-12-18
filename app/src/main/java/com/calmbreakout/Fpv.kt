@@ -11,9 +11,10 @@ import kotlin.math.abs
  *
  * Chaque transaction fait varier le volume de la bougie : si l'acheteur a pris la liquidité (achat au marché),
  * le volume ajouté est acheteur, sinon il est vendeur (en USDT). Le momentum haussier est la somme des hausses du
- * prix d'une transaction à l'autre pendant la dernière seconde, le momentum baissier la somme des baisses. Avec un
- * seul momentum commun aux deux camps il s'annulerait dans la comparaison ; séparer le sens fait compter la
- * distance que chaque camp fait parcourir au prix.
+ * prix d'achat (d'un achat au marché au suivant), le momentum baissier la somme des baisses du prix de vente (d'une
+ * vente au marché à la suivante). Comparer deux transactions consécutives de sens opposé mesurerait l'écart
+ * acheteur/vendeur du carnet (un tick = souvent 0,1 à 0,2 %), pas un mouvement : chaque camp est donc comparé à
+ * lui-même, ce qui retire cet écart de la mesure.
  *
  * Seules les toutes dernières valeurs comptent (la fenêtre est de 1 s par défaut, réglable). Tant que
  * FPVa >= FPVv on garde la position ; dès que FPVa < FPVv, c'est le moment de sortir.
@@ -33,7 +34,8 @@ class FpvTracker(private val startMs: Long) {
     )
 
     private val slots = ArrayDeque<Slot>()
-    private var lastPrice = 0.0
+    private var lastBuyPx = 0.0
+    private var lastSellPx = 0.0
 
     /** Une transaction : prix, montant en USDT, vrai si l'acheteur a pris la liquidité (achat au marché). */
     @Synchronized
@@ -46,12 +48,21 @@ class FpvTracker(private val startMs: Long) {
             slots.addLast(cur)
             while (slots.isNotEmpty() && slots.peekFirst().slot < id - KEEP_SLOTS) slots.removeFirst()
         }
-        if (lastPrice > 0.0) {
-            val dp = (price / lastPrice - 1.0) * 100.0
-            if (dp > 0) cur.up += dp else cur.down -= dp
+        if (buyerTaker) {
+            if (lastBuyPx > 0.0) {
+                val dp = (price / lastBuyPx - 1.0) * 100.0
+                if (dp > 0) cur.up += dp
+            }
+            lastBuyPx = price
+            cur.buy += quote
+        } else {
+            if (lastSellPx > 0.0) {
+                val dp = (price / lastSellPx - 1.0) * 100.0
+                if (dp < 0) cur.down -= dp
+            }
+            lastSellPx = price
+            cur.sell += quote
         }
-        lastPrice = price
-        if (buyerTaker) cur.buy += quote else cur.sell += quote
     }
 
     /** Valeurs sur les [windowMs] dernières millisecondes (1 000 = la dernière seconde). */
@@ -68,7 +79,7 @@ class FpvTracker(private val startMs: Long) {
             if (k.slot < from) break
             up += k.up; down += k.down; buy += k.buy; sell += k.sell
         }
-        val warm = (windowMs * 2).coerceIn(2_000L, 10_000L)
+        val warm = (windowMs * 2).coerceIn(5_000L, 15_000L)
         return Snapshot(nowMs - startMs >= warm, up * buy, down * sell, up, down, buy, sell)
     }
 

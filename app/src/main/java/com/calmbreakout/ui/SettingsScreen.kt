@@ -212,10 +212,11 @@ fun SettingsScreen(pad: PaddingValues) {
                     { NumField("Pause par jeton", s.cooldownMin.toDouble(), "min", Modifier.weight(1f), int = true) { v -> upd { it.copy(cooldownMin = v.toInt().coerceAtLeast(0)) } } },
                 )
                 NumField("Sortie FPV : dernières secondes (0 = off)", s.fpvWindowSec.toDouble(), "s", Modifier.fillMaxWidth(), int = true) { v -> upd { it.copy(fpvWindowSec = v.toInt().coerceIn(0, 120)) } }
+                NumField("Sortie FPV : secondes de suite avant de sortir", s.fpvConfirm.toDouble(), "s", Modifier.fillMaxWidth(), int = true) { v -> upd { it.copy(fpvConfirm = v.toInt().coerceIn(1, 30)) } }
                 Text(
                     "Sortie FPV : après l'ouverture, chaque seconde, on compare la poussée des acheteurs (FPVa = momentum haussier × volume acheteur ajouté à la bougie) " +
-                        "à celle des vendeurs (FPVv = momentum baissier × volume vendeur ajouté à la bougie) sur la dernière seconde (1 = dernière seconde ; " +
-                        "plus grand = plus lissé). Tant que FPVa ≥ FPVv on garde la position ; dès que FPVa < FPVv on sort. Elle remplace la sortie « écart EMA décroissant » ; " +
+                        "à celle des vendeurs (FPVv = momentum baissier × volume vendeur ajouté à la bougie) sur les dernières secondes (5 par défaut ; 1 = la dernière seconde, " +
+                        "plus grand = plus lissé ; sur un jeton peu échangé, une seconde est souvent vide). Tant que FPVa ≥ FPVv on garde la position ; dès que FPVa < FPVv pendant le nombre de secondes de suite réglé ci-dessous on sort. Chaque camp est comparé à son propre dernier prix (l'écart achat/vente du carnet est ainsi exclu). Elle remplace la sortie « écart EMA décroissant » ; " +
                         "stop-loss, break-even et stops suiveurs restent actifs. 0 = désactivée.",
                     color = Pal.Muted, fontSize = 12.sp
                 )

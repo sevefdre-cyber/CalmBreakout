@@ -232,6 +232,7 @@ class Engine(private val app: Context) {
     private val selling = HashSet<String>()
     private val retryAt = HashMap<String, Long>()
     private val fpv = java.util.concurrent.ConcurrentHashMap<String, FpvTracker>()
+    private val fpvBad = java.util.concurrent.ConcurrentHashMap<String, Int>() // secondes de suite où FPVa < FPVv
     private val tradeFlow = FlowStream(wsClient, scope) { sym, price, quote, buyerTaker ->
         fpv[sym]?.onTrade(System.currentTimeMillis(), price, quote, buyerTaker)
     }
@@ -453,9 +454,14 @@ class Engine(private val app: Context) {
             if (sym in selling || (retryAt[sym] ?: 0L) > now) continue
             val snap = fpv[sym]?.snapshot(now, s.fpvWindowSec * 1000L) ?: continue
             if (snap.ready && snap.fpvA < snap.fpvV) {
-                log("FPV $sym : FPVa ${fmtFpv(snap.fpvA)} < FPVv ${fmtFpv(snap.fpvV)} · hausse ${f(snap.upPct, 3)} % / baisse ${f(snap.downPct, 3)} % · achats ${f(snap.buyQuote, 0)} / ventes ${f(snap.sellQuote, 0)} USDT")
-                closePosition(p, "Force vendeuse > acheteuse")
-            }
+                val n = (fpvBad[sym] ?: 0) + 1
+                fpvBad[sym] = n
+                if (n >= s.fpvConfirm.coerceAtLeast(1)) {
+                    log("FPV $sym : FPVa ${fmtFpv(snap.fpvA)} < FPVv ${fmtFpv(snap.fpvV)} ($n s de suite) · hausse ${f(snap.upPct, 3)} % / baisse ${f(snap.downPct, 3)} % · achats ${f(snap.buyQuote, 0)} / ventes ${f(snap.sellQuote, 0)} USDT")
+                    fpvBad.remove(sym)
+                    closePosition(p, "Force vendeuse > acheteuse")
+                }
+            } else fpvBad.remove(sym)
         }
     }
 
@@ -661,6 +667,7 @@ class Engine(private val app: Context) {
                 val entry = r.quote / r.grossQty
                 open[sym] = Position(sym, r.netQty, entry, r.quote, System.currentTimeMillis(), gap, entry)
                 fpv[sym] = FpvTracker(System.currentTimeMillis()) // la mesure FPV repart de zéro à l'ouverture
+                fpvBad.remove(sym)
                 files.savePositions(open.values)
                 st.armed = false
                 publishPositions()
@@ -689,13 +696,19 @@ class Engine(private val app: Context) {
                 require(qty.signum() > 0 && qty >= rule.minQty) { "quantité trop faible pour être vendue" }
                 val r = api.marketSell(s, p.symbol, rule.base, qty)
                 val exit = r.quote / r.grossQty
-                val pnl = r.quote - p.cost
+                // La quantité vendue est arrondie au pas de la paire : le coût et le PnL ne portent que sur ce qui a été vendu.
+                val sold = qty.toDouble()
+                val costSold = p.cost * (sold / p.qty).coerceIn(0.0, 1.0)
+                val proceeds = r.quote - r.feeQuote
+                val pnl = proceeds - costSold
                 val rec = TradeRecord(
-                    p.symbol, p.qty, p.entryPrice, exit, p.cost, r.quote, pnl,
-                    pnl / p.cost * 100.0, p.openedAt, System.currentTimeMillis(), reason
+                    p.symbol, sold, p.entryPrice, exit, costSold, proceeds, pnl,
+                    pnl / costSold * 100.0, p.openedAt, System.currentTimeMillis(), reason
                 )
+                if (sold < p.qty * 0.999) log("${p.symbol} : ${f(p.qty - sold, 6)} non vendu (sous le pas de quantité), laissé dans le portefeuille")
                 open.remove(p.symbol)
                 fpv.remove(p.symbol)
+                fpvBad.remove(p.symbol)
                 tradeFlow.remove(p.symbol)
                 files.savePositions(open.values)
                 files.appendTrade(rec)
