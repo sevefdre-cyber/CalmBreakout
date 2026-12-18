@@ -181,19 +181,14 @@ class Api(private val client: OkHttpClient) {
         val gross = r.optString("executedQty", "0").toDoubleOrNull() ?: 0.0
         val quote = r.optString("cummulativeQuoteQty", "0").toDoubleOrNull() ?: 0.0
         var fee = 0.0
-        var feeQuote = 0.0 // commission prélevée en USDT (vente) : elle n'est pas comprise dans cummulativeQuoteQty
         r.optJSONArray("fills")?.let { f ->
             for (i in 0 until f.length()) {
                 val x = f.getJSONObject(i)
-                val c = x.optString("commission", "0").toDoubleOrNull() ?: 0.0
-                when (x.optString("commissionAsset")) {
-                    base -> fee += c
-                    "USDT" -> feeQuote += c
-                }
+                if (x.optString("commissionAsset") == base) fee += x.optString("commission", "0").toDoubleOrNull() ?: 0.0
             }
         }
         require(gross > 0) { "Ordre non exécuté" }
-        return OrderResult(gross, gross - fee, quote, feeQuote)
+        return OrderResult(gross, gross - fee, quote)
     }
 
     suspend fun marketBuy(s: Settings, symbol: String, base: String, quoteAmount: Double): OrderResult {

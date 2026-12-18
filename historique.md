@@ -144,6 +144,35 @@ Précision de l'utilisateur : FPVa = momentum haussier × volume acheteur ajout�
 
 ---
 
+## Version 26 — vérification de la stratégie FPV sur les trades réels (Demo)
+
+Journal `journal_tradesFPV.csv` (3 trades, 18/12/2026, total −0,72 USDT) et capture du journal de l'app.
+
+| Trade | Tenue | Prix entrée → sortie | PnL affiché | Remarque |
+|---|---|---|---|---|
+| UNIUSDT | 11 s | 4,132 → 4,124 (−0,19 %) | −0,40 % | flux 15 576 achats / 24 445 ventes USDT ; frais aller-retour 0,2 % |
+| RKLBBUSDT | 5 s | 57,79 → 57,86 (+0,12 %) | −2,82 % | achats 0 / ventes 10 USDT ; perte due à un reliquat invendu, pas au prix |
+| USARBUSDT | 21 s | 4,98 → 4,97 (−0,20 %) | −0,45 % | achats 0 / ventes 23 USDT |
+
+Constats :
+1. **Défaut de calcul du PnL (sans lien avec la FPV)** : la quantité vendue est arrondie au pas de lot (0,33 au lieu de 0,33966 pour RKLBB). Le reliquat (≈ 0,56 USDT) restait compté comme une perte : −0,555 USDT affiché alors que le prix a monté de 0,12 %. Corrigé : le PnL ne compte que la part vendue, et le journal indique le reliquat non vendu.
+2. **Décisions sur des flux dérisoires** : RKLBB et USARB sont sortis sur 10 et 23 USDT de ventes, 0 achat (FPVa = 0 dès qu'aucune hausse n'est mesurée, une seule petite vente suffit à sortir). Corrigé : nouveau réglage « Sortie FPV : volume minimum dans la fenêtre » (200 USDT par défaut) ; en dessous, la FPV ne décide pas et la position est gardée (stops sur le prix actifs).
+3. **Sorties en quelques secondes** : sur les 3 trades, la FPV a clôturé 5 à 21 s après l'achat, à perte à cause des frais (0,2 % aller-retour). Après une cassure rapide, une pause avec FPVv > FPVa est fréquente. Non modifié (conforme à la règle demandée) ; pistes : durée minimale de tenue, marge (sortir seulement si FPVv > 1,5 × FPVa), fenêtre plus longue.
+4. Échantillon trop petit (3 trades) pour juger la stratégie.
+
+---
+
+## Version 27 — moins de faux signaux de sortie FPV
+
+Demande : lisser FPVa et FPVv par une courte moyenne mobile (EMA 5 ou 9) et exiger un volume minimum pour valider la sortie.
+
+- `Fpv.kt` : nouvelle méthode `smooth` : EMA de période N (réglage « Sortie FPV : lissage EMA », 5 par défaut, 0 ou 1 = brut) appliquée à FPVa et FPVv, mise à jour à chaque évaluation (une par seconde). La sortie n'est décidée qu'après N évaluations.
+- `Engine.kt` (`fpvTick`) : la comparaison FPVa < FPVv se fait sur les valeurs lissées ; le journal affiche les valeurs lissées et brutes.
+- Filtre de volume : le volume minimum dans la fenêtre (version 26, 200 USDT) était déjà en place ; il reste obligatoire pour valider le signal. Aucun changement de logique.
+- Non compilé ni testé (pas de compilateur Kotlin ici) ; à valider sur le prochain build et sur des trades Demo.
+
+---
+
 ## Prochaines étapes possibles
 1. Relancer le build GitHub Actions après suppression de `Explosion.kt` ; corriger les éventuelles erreurs restantes (code jamais compilé en local).
 2. Tester **INIT** et **ALGO** en 1h (profondeur 5 000 ou plus) dans « Vérifier sur un jeton » ; ajuster les seuils si ces deux exemples sont manqués.

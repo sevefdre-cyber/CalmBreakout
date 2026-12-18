@@ -232,7 +232,6 @@ class Engine(private val app: Context) {
     private val selling = HashSet<String>()
     private val retryAt = HashMap<String, Long>()
     private val fpv = java.util.concurrent.ConcurrentHashMap<String, FpvTracker>()
-    private val fpvBad = java.util.concurrent.ConcurrentHashMap<String, Int>() // secondes de suite où FPVa < FPVv
     private val tradeFlow = FlowStream(wsClient, scope) { sym, price, quote, buyerTaker ->
         fpv[sym]?.onTrade(System.currentTimeMillis(), price, quote, buyerTaker)
     }
@@ -453,15 +452,13 @@ class Engine(private val app: Context) {
             val p = open[sym] ?: continue
             if (sym in selling || (retryAt[sym] ?: 0L) > now) continue
             val snap = fpv[sym]?.snapshot(now, s.fpvWindowSec * 1000L) ?: continue
-            if (snap.ready && snap.fpvA < snap.fpvV) {
-                val n = (fpvBad[sym] ?: 0) + 1
-                fpvBad[sym] = n
-                if (n >= s.fpvConfirm.coerceAtLeast(1)) {
-                    log("FPV $sym : FPVa ${fmtFpv(snap.fpvA)} < FPVv ${fmtFpv(snap.fpvV)} ($n s de suite) · hausse ${f(snap.upPct, 3)} % / baisse ${f(snap.downPct, 3)} % · achats ${f(snap.buyQuote, 0)} / ventes ${f(snap.sellQuote, 0)} USDT")
-                    fpvBad.remove(sym)
-                    closePosition(p, "Force vendeuse > acheteuse")
-                }
-            } else fpvBad.remove(sym)
+            // Lissage : EMA sur FPVa et FPVv, mise à jour à chaque seconde même quand le volume est insuffisant
+            val sm = fpv[sym]?.smooth(snap, s.fpvSmoothN) ?: continue
+            // Filtre de volume : sous le minimum (achats + ventes dans la fenêtre), le signal de sortie n'est pas validé
+            if (snap.ready && sm.ready && snap.buyQuote + snap.sellQuote >= s.fpvMinFlowUsdt && sm.fpvA < sm.fpvV) {
+                log("FPV $sym : FPVa ${fmtFpv(sm.fpvA)} < FPVv ${fmtFpv(sm.fpvV)}${if (s.fpvSmoothN > 1) " (EMA ${s.fpvSmoothN}) · brut ${fmtFpv(snap.fpvA)} / ${fmtFpv(snap.fpvV)}" else ""} · hausse ${f(snap.upPct, 3)} % / baisse ${f(snap.downPct, 3)} % · achats ${f(snap.buyQuote, 0)} / ventes ${f(snap.sellQuote, 0)} USDT")
+                closePosition(p, "Force vendeuse > acheteuse")
+            }
         }
     }
 
@@ -667,7 +664,6 @@ class Engine(private val app: Context) {
                 val entry = r.quote / r.grossQty
                 open[sym] = Position(sym, r.netQty, entry, r.quote, System.currentTimeMillis(), gap, entry)
                 fpv[sym] = FpvTracker(System.currentTimeMillis()) // la mesure FPV repart de zéro à l'ouverture
-                fpvBad.remove(sym)
                 files.savePositions(open.values)
                 st.armed = false
                 publishPositions()
@@ -696,19 +692,17 @@ class Engine(private val app: Context) {
                 require(qty.signum() > 0 && qty >= rule.minQty) { "quantité trop faible pour être vendue" }
                 val r = api.marketSell(s, p.symbol, rule.base, qty)
                 val exit = r.quote / r.grossQty
-                // La quantité vendue est arrondie au pas de la paire : le coût et le PnL ne portent que sur ce qui a été vendu.
-                val sold = qty.toDouble()
-                val costSold = p.cost * (sold / p.qty).coerceIn(0.0, 1.0)
-                val proceeds = r.quote - r.feeQuote
-                val pnl = proceeds - costSold
+                // Le pas de quantité peut laisser un reliquat invendu : le PnL ne compte que la part réellement vendue
+                val soldFrac = if (p.qty > 0) (r.grossQty / p.qty).coerceIn(0.0, 1.0) else 1.0
+                val costSold = p.cost * soldFrac
+                val pnl = r.quote - costSold
+                if (soldFrac < 0.999) log("Reliquat non vendu sur ${p.symbol} : ${f(p.qty - r.grossQty, 6)} ${rule.base} (pas de quantité ${rule.step.toPlainString()})")
                 val rec = TradeRecord(
-                    p.symbol, sold, p.entryPrice, exit, costSold, proceeds, pnl,
+                    p.symbol, r.grossQty, p.entryPrice, exit, costSold, r.quote, pnl,
                     pnl / costSold * 100.0, p.openedAt, System.currentTimeMillis(), reason
                 )
-                if (sold < p.qty * 0.999) log("${p.symbol} : ${f(p.qty - sold, 6)} non vendu (sous le pas de quantité), laissé dans le portefeuille")
                 open.remove(p.symbol)
                 fpv.remove(p.symbol)
-                fpvBad.remove(p.symbol)
                 tradeFlow.remove(p.symbol)
                 files.savePositions(open.values)
                 files.appendTrade(rec)

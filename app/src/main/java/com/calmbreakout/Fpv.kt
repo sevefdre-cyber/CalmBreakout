@@ -11,10 +11,9 @@ import kotlin.math.abs
  *
  * Chaque transaction fait varier le volume de la bougie : si l'acheteur a pris la liquidité (achat au marché),
  * le volume ajouté est acheteur, sinon il est vendeur (en USDT). Le momentum haussier est la somme des hausses du
- * prix d'achat (d'un achat au marché au suivant), le momentum baissier la somme des baisses du prix de vente (d'une
- * vente au marché à la suivante). Comparer deux transactions consécutives de sens opposé mesurerait l'écart
- * acheteur/vendeur du carnet (un tick = souvent 0,1 à 0,2 %), pas un mouvement : chaque camp est donc comparé à
- * lui-même, ce qui retire cet écart de la mesure.
+ * prix d'une transaction à l'autre pendant la dernière seconde, le momentum baissier la somme des baisses. Avec un
+ * seul momentum commun aux deux camps il s'annulerait dans la comparaison ; séparer le sens fait compter la
+ * distance que chaque camp fait parcourir au prix.
  *
  * Seules les toutes dernières valeurs comptent (la fenêtre est de 1 s par défaut, réglable). Tant que
  * FPVa >= FPVv on garde la position ; dès que FPVa < FPVv, c'est le moment de sortir.
@@ -34,8 +33,33 @@ class FpvTracker(private val startMs: Long) {
     )
 
     private val slots = ArrayDeque<Slot>()
-    private var lastBuyPx = 0.0
-    private var lastSellPx = 0.0
+    private var lastPrice = 0.0
+
+    /** FPVa et FPVv lissées (moyenne mobile exponentielle sur les évaluations successives, une par seconde). */
+    class Smoothed(val fpvA: Double, val fpvV: Double, val ready: Boolean)
+
+    private var emaA = 0.0
+    private var emaV = 0.0
+    private var ticks = 0
+
+    /**
+     * À appeler une fois par seconde avec la mesure brute : EMA de période [period] (ex. 5 ou 9) sur FPVa et FPVv,
+     * pour qu'un seul gros ordre isolé ne déclenche pas la sortie. Prête après [period] évaluations.
+     * period <= 1 : pas de lissage (valeurs brutes).
+     */
+    @Synchronized
+    fun smooth(snap: Snapshot, period: Int): Smoothed {
+        if (period <= 1) return Smoothed(snap.fpvA, snap.fpvV, true)
+        val k = 2.0 / (period + 1)
+        if (ticks == 0) {
+            emaA = snap.fpvA; emaV = snap.fpvV
+        } else {
+            emaA += k * (snap.fpvA - emaA)
+            emaV += k * (snap.fpvV - emaV)
+        }
+        ticks++
+        return Smoothed(emaA, emaV, ticks >= period)
+    }
 
     /** Une transaction : prix, montant en USDT, vrai si l'acheteur a pris la liquidité (achat au marché). */
     @Synchronized
@@ -48,21 +72,12 @@ class FpvTracker(private val startMs: Long) {
             slots.addLast(cur)
             while (slots.isNotEmpty() && slots.peekFirst().slot < id - KEEP_SLOTS) slots.removeFirst()
         }
-        if (buyerTaker) {
-            if (lastBuyPx > 0.0) {
-                val dp = (price / lastBuyPx - 1.0) * 100.0
-                if (dp > 0) cur.up += dp
-            }
-            lastBuyPx = price
-            cur.buy += quote
-        } else {
-            if (lastSellPx > 0.0) {
-                val dp = (price / lastSellPx - 1.0) * 100.0
-                if (dp < 0) cur.down -= dp
-            }
-            lastSellPx = price
-            cur.sell += quote
+        if (lastPrice > 0.0) {
+            val dp = (price / lastPrice - 1.0) * 100.0
+            if (dp > 0) cur.up += dp else cur.down -= dp
         }
+        lastPrice = price
+        if (buyerTaker) cur.buy += quote else cur.sell += quote
     }
 
     /** Valeurs sur les [windowMs] dernières millisecondes (1 000 = la dernière seconde). */
@@ -79,7 +94,7 @@ class FpvTracker(private val startMs: Long) {
             if (k.slot < from) break
             up += k.up; down += k.down; buy += k.buy; sell += k.sell
         }
-        val warm = (windowMs * 2).coerceIn(5_000L, 15_000L)
+        val warm = (windowMs * 2).coerceIn(2_000L, 10_000L)
         return Snapshot(nowMs - startMs >= warm, up * buy, down * sell, up, down, buy, sell)
     }
 
