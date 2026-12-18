@@ -233,7 +233,7 @@ fun SettingsScreen(pad: PaddingValues) {
                 )
                 Text(
                     "Un jeton « toujours inclus » échappe au filtre des stablecoins (utile si un jeton à prix variable porte un nom de stablecoin). " +
-                        "Tous les jetons USDT du marché sont scannés ; ceux absents du mode Demo restent en surveillance seule, sans ordre.",
+                        "Tous les jetons USDT du marché sont scannés ; au démarrage du scan, seuls ceux qui existent sur demo.binance.com sont gardés.",
                     color = Pal.Muted, fontSize = 12.sp
                 )
                 Text(

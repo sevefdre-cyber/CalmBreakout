@@ -388,11 +388,19 @@ class Engine(private val app: Context) {
         log("Délistages exclus : ${Universe.delisted.value.sorted().joinToString(", ")}" + if (nDel > 0) " ($nDel lus sur Binance)" else " (liste intégrée)")
         val excl = Universe.parseExcluded(s.excluded)
         val forcedSet = Universe.parseExcluded(s.forced)
-        val universe = api.tickers(rest).filter { t ->
+        val candidates = api.tickers(rest).filter { t ->
             val base = baseOf(t.symbol)
             t.symbol.endsWith("USDT") && base.isNotEmpty() &&
                 Universe.eligible(base, excl, forcedSet) && (base in forcedSet || !Universe.looksStable(t)) &&
                 t.quoteVolume >= s.minVolume24h && priceOk(t.price, s)
+        }
+        // Vérification d'existence : seuls les jetons réellement négociables sur demo.binance.com sont scannés.
+        val universe = if (rules.isEmpty()) candidates else candidates.filter { it.symbol in rules }
+        val absent = candidates.size - universe.size
+        if (absent > 0) {
+            val names = candidates.filter { it.symbol !in rules }.sortedByDescending { it.quoteVolume }
+                .take(8).joinToString(", ") { baseOf(it.symbol) }
+            log("$absent jetons absents de Demo ignorés (ex. $names)")
         }
         if (universe.isEmpty()) {
             status.value = "Aucun jeton éligible : élargissez le volume minimum ou l'intervalle de prix"
@@ -402,9 +410,7 @@ class Engine(private val app: Context) {
         universe.forEach { t ->
             states[t.symbol] = SymState(t.symbol).also { it.price = t.price; it.volume24h = t.quoteVolume }
         }
-        val watchOnly = states.keys.count { it !in rules }
-        log("${states.size} jetons à surveiller (${if (s.realMarketData) "marché réel" else "demo"}, ${s.timeframe})" +
-            if (watchOnly > 0) " dont $watchOnly absents du mode Demo (surveillance seule)" else "")
+        log("${states.size} jetons vérifiés sur Demo et surveillés (${if (s.realMarketData) "marché réel" else "demo"}, ${s.timeframe})")
 
         seed(universe.map { it.symbol }, s, rest)
 
@@ -594,7 +600,7 @@ class Engine(private val app: Context) {
         st.lastTrade = System.currentTimeMillis()
         val rule = rules[sym]
         if (rule == null) {
-            log("Cassure détectée sur $sym : jeton absent du mode Demo, aucun ordre (surveillance seule)")
+            log("Cassure détectée sur $sym : jeton absent du mode Demo, aucun ordre")
             Notifier.trade(app, 100 + abs(sym.hashCode() % 1000), "Signal · $sym", "Cassure détectée, mais $sym n'existe pas sur le mode Demo : aucun ordre passé.")
             return
         }
@@ -682,7 +688,7 @@ class Engine(private val app: Context) {
                 st.calm >= s.calmBars -> Phase.CALM
                 else -> Phase.NORMAL
             }
-            SymbolView(st.symbol, st.price, g, phase, st.calm, st.volume24h, rules.containsKey(st.symbol))
+            SymbolView(st.symbol, st.price, g, phase, st.calm, st.volume24h)
         }
         symbols.value = list.sortedWith(
             compareBy<SymbolView>(

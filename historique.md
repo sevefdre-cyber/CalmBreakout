@@ -98,6 +98,14 @@ Demande : filtrer les cassures lentes ; la cassure doit être rapide ; le filtre
 
 ---
 
+## Version 22 — vérification des jetons sur Demo
+
+- Au démarrage du scan, le moteur compare les jetons éligibles aux paires USDT en statut TRADING de `demo-api.binance.com` (exchangeInfo) et ne garde que celles qui existent. Les autres sont ignorées (pas d'historique téléchargé, pas de flux) et le journal indique leur nombre et quelques exemples.
+- Si la liste Demo est vide ou indisponible, aucun filtre n'est appliqué (le scan ne s'arrête pas).
+- Le badge « Surveillance seule » est supprimé de l'écran Scan, ainsi que le champ `tradable` du modèle.
+
+---
+
 ## Prochaines étapes possibles
 1. Relancer le build GitHub Actions après suppression de `Explosion.kt` ; corriger les éventuelles erreurs restantes (code jamais compilé en local).
 2. Tester **INIT** et **ALGO** en 1h (profondeur 5 000 ou plus) dans « Vérifier sur un jeton » ; ajuster les seuils si ces deux exemples sont manqués.

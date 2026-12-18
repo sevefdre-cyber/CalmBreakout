@@ -94,7 +94,6 @@ data class SymbolView(
     val phase: Phase,
     val calmBars: Int,
     val volume24h: Double,
-    val tradable: Boolean = true,
 )
 
 data class Position(
