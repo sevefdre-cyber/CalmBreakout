@@ -455,8 +455,8 @@ class Engine(private val app: Context) {
             // Lissage : EMA sur FPVa et FPVv, mise à jour à chaque seconde même quand le volume est insuffisant
             val sm = fpv[sym]?.smooth(snap, s.fpvSmoothN) ?: continue
             // Filtre de volume : sous le minimum (achats + ventes dans la fenêtre), le signal de sortie n'est pas validé
-            if (snap.ready && sm.ready && snap.buyQuote + snap.sellQuote >= s.fpvMinFlowUsdt && sm.fpvA < sm.fpvV) {
-                log("FPV $sym : FPVa ${fmtFpv(sm.fpvA)} < FPVv ${fmtFpv(sm.fpvV)}${if (s.fpvSmoothN > 1) " (EMA ${s.fpvSmoothN}) · brut ${fmtFpv(snap.fpvA)} / ${fmtFpv(snap.fpvV)}" else ""} · hausse ${f(snap.upPct, 3)} % / baisse ${f(snap.downPct, 3)} % · achats ${f(snap.buyQuote, 0)} / ventes ${f(snap.sellQuote, 0)} USDT")
+            if (snap.ready && sm.ready && snap.buyQuote + snap.sellQuote >= s.fpvMinFlowUsdt && sm.fpvV > s.fpvRatio * sm.fpvA) {
+                log("FPV $sym : FPVv ${fmtFpv(sm.fpvV)} > ${f(s.fpvRatio, 2)} × FPVa ${fmtFpv(sm.fpvA)}${if (s.fpvSmoothN > 1) " (EMA ${s.fpvSmoothN}) · brut ${fmtFpv(snap.fpvA)} / ${fmtFpv(snap.fpvV)}" else ""} · hausse ${f(snap.upPct, 3)} % / baisse ${f(snap.downPct, 3)} % · achats ${f(snap.buyQuote, 0)} / ventes ${f(snap.sellQuote, 0)} USDT")
                 closePosition(p, "Force vendeuse > acheteuse")
             }
         }

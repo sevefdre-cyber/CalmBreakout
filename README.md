@@ -50,4 +50,5 @@ Après l'ouverture d'une position, le scanner ouvre un flux de transactions (agg
 - FPVv = momentum baissier × volume vendeur ajouté à la bougie pendant cette seconde (ventes au marché).
 Le momentum est la somme des hausses (ou des baisses) du prix d'une transaction à l'autre pendant la seconde. Tant que FPVa ≥ FPVv, la position est gardée ; dès que FPVa < FPVv, elle est clôturée (raison « Force vendeuse > acheteuse »). Stop-loss, break-even et stops suiveurs restent actifs ; si le flux de transactions est coupé, la sortie par écart EMA reprend.
 Un volume minimum (achats + ventes, 200 USDT par défaut) est exigé dans la fenêtre : en dessous, la FPV ne décide pas et la position est gardée.
+La fenêtre de calcul est glissante sur 10 s par défaut (réglable ; 1 s = très bruité). On ne sort que si FPVv > 1,3 × FPVa (hystérésis réglable ; 1 = dès que FPVv > FPVa).
 FPVa et FPVv sont lissées par une EMA (période 5 par défaut, réglable de 0 à 30 ; 0 ou 1 = brut) : un gros ordre isolé ne suffit plus à déclencher la sortie. La décision n'est prise qu'après autant de secondes que la période.

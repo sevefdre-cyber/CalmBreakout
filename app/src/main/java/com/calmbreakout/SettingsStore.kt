@@ -146,6 +146,7 @@ class SettingsStore(ctx: Context) {
             maxPositions = plain.getInt("maxPositions", d.maxPositions),
             fpvWindowSec = plain.getInt("fpvWindowSec", d.fpvWindowSec),
             fpvSmoothN = plain.getInt("fpvSmoothN", d.fpvSmoothN),
+            fpvRatio = dbl("fpvRatio", d.fpvRatio),
             fpvMinFlowUsdt = dbl("fpvMinFlowUsdt", d.fpvMinFlowUsdt),
             minVolume24h = dbl("minVolume24h", d.minVolume24h),
             minPrice = dbl("minPrice", d.minPrice),
@@ -166,6 +167,7 @@ class SettingsStore(ctx: Context) {
             .putInt("maxPositions", s.maxPositions)
             .putInt("fpvWindowSec", s.fpvWindowSec)
             .putInt("fpvSmoothN", s.fpvSmoothN)
+            .putString("fpvRatio", s.fpvRatio.toString())
             .putString("fpvMinFlowUsdt", s.fpvMinFlowUsdt.toString())
             .putString("minVolume24h", s.minVolume24h.toString())
             .putString("minPrice", s.minPrice.toString())

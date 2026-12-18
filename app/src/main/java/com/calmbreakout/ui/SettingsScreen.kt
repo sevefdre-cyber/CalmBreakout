@@ -211,11 +211,11 @@ fun SettingsScreen(pad: PaddingValues) {
                     { NumField("Stop-loss (0 = off)", s.stopLossPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(stopLossPct = v) } } },
                     { NumField("Pause par jeton", s.cooldownMin.toDouble(), "min", Modifier.weight(1f), int = true) { v -> upd { it.copy(cooldownMin = v.toInt().coerceAtLeast(0)) } } },
                 )
-                NumField("Sortie FPV : dernières secondes (0 = off)", s.fpvWindowSec.toDouble(), "s", Modifier.fillMaxWidth(), int = true) { v -> upd { it.copy(fpvWindowSec = v.toInt().coerceIn(0, 120)) } }
+                NumField("Sortie FPV : fenêtre glissante (0 = off)", s.fpvWindowSec.toDouble(), "s", Modifier.fillMaxWidth(), int = true) { v -> upd { it.copy(fpvWindowSec = v.toInt().coerceIn(0, 120)) } }
                 Text(
                     "Sortie FPV : après l'ouverture, chaque seconde, on compare la poussée des acheteurs (FPVa = momentum haussier × volume acheteur ajouté à la bougie) " +
-                        "à celle des vendeurs (FPVv = momentum baissier × volume vendeur ajouté à la bougie) sur la dernière seconde (1 = dernière seconde ; " +
-                        "plus grand = plus lissé). Tant que FPVa ≥ FPVv on garde la position ; dès que FPVa < FPVv on sort. Elle remplace la sortie « écart EMA décroissant » ; " +
+                        "à celle des vendeurs (FPVv = momentum baissier × volume vendeur ajouté à la bougie) sur une fenêtre glissante (10 s par défaut, conseillé 10 à 15 ; 1 = dernière seconde, très bruité ; " +
+                        "plus grand = plus lissé). On garde la position tant que FPVv ne dépasse pas le seuil × FPVa ; au-delà on sort. Elle remplace la sortie « écart EMA décroissant » ; " +
                         "stop-loss, break-even et stops suiveurs restent actifs. 0 = désactivée. Le volume minimum évite de décider sur quelques petites transactions : en dessous, la FPV ne dit rien et la position est gardée.",
                     color = Pal.Muted, fontSize = 12.sp
                 )
@@ -223,6 +223,11 @@ fun SettingsScreen(pad: PaddingValues) {
                 Text(
                     "Lissage : FPVa et FPVv passent dans une moyenne mobile exponentielle (5 ou 9 par exemple, une évaluation par seconde) pour qu'un seul gros ordre isolé ne déclenche pas la sortie. " +
                         "La sortie n'est évaluée qu'après autant de secondes que la période. 0 ou 1 = valeurs brutes.",
+                    color = Pal.Muted, fontSize = 12.sp
+                )
+                NumField("Sortie FPV : seuil FPVv / FPVa (hystérésis)", s.fpvRatio, "×", Modifier.fillMaxWidth()) { v -> upd { it.copy(fpvRatio = v.coerceIn(1.0, 5.0)) } }
+                Text(
+                    "Hystérésis : on ne sort que si FPVv dépasse FPVa d'au moins ce facteur (1,3 = 30 % de plus), pour ne pas sortir sur un 50,1 % contre 49,9 %. 1 = dès que FPVv > FPVa.",
                     color = Pal.Muted, fontSize = 12.sp
                 )
                 NumField("Sortie FPV : volume minimum dans la fenêtre", s.fpvMinFlowUsdt, "USDT", Modifier.fillMaxWidth()) { v -> upd { it.copy(fpvMinFlowUsdt = v.coerceAtLeast(0.0)) } }

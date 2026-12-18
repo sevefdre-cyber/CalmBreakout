@@ -173,6 +173,17 @@ Demande : lisser FPVa et FPVv par une courte moyenne mobile (EMA 5 ou 9) et exig
 
 ---
 
+## Version 28 — hystérésis et fenêtre FPV plus longue
+
+Demande : (1) ne pas sortir sur 50,1 % contre 49,9 % : exiger FPVv > 1,3 × FPVa ; (2) allonger la fenêtre de calcul à 10–15 s.
+
+- Nouveau réglage « Sortie FPV : seuil FPVv / FPVa » (1,3 par défaut, de 1 à 5). Condition de sortie : FPVv lissée > seuil × FPVa lissée. Si FPVa = 0 et FPVv > 0, la sortie reste possible (si le volume minimum est atteint).
+- Fenêtre glissante par défaut : 10 s (avant : 1 s). Les réglages déjà enregistrés gardent leur ancienne valeur : à remettre à 10 dans Réglages. La chauffe après ouverture est de 10 s avec cette fenêtre.
+- L'EMA (version 27) et le volume minimum restent actifs. Journal : « FPVv x > 1,30 × FPVa y ».
+- Non compilé ni testé.
+
+---
+
 ## Prochaines étapes possibles
 1. Relancer le build GitHub Actions après suppression de `Explosion.kt` ; corriger les éventuelles erreurs restantes (code jamais compilé en local).
 2. Tester **INIT** et **ALGO** en 1h (profondeur 5 000 ou plus) dans « Vérifier sur un jeton » ; ajuster les seuils si ces deux exemples sont manqués.
