@@ -43,3 +43,9 @@ dans Réglages, l'état de tous les jetons est recalculé depuis l'historique, s
 - Calme : |écart| ≤ seuil pendant N bougies. Le jeton est alors « armé ».
 - Entrée : jeton armé, écart ≥ seuil d'entrée et croissant (achat au marché).
 - Sortie : l'écart recule de « repli de sortie » depuis son pic (ou repasse sous 0), ou stop-loss.
+
+## Sortie FPV (force de poussée de volume)
+Après l'ouverture d'une position, le scanner ouvre un flux de transactions (aggTrade) pour ce jeton et compare chaque seconde, sur la dernière seconde de la bougie en cours (Réglages : « Sortie FPV », 1 = dernière seconde, 0 = off) :
+- FPVa = momentum haussier × volume acheteur ajouté à la bougie pendant cette seconde (achats au marché, en USDT) ;
+- FPVv = momentum baissier × volume vendeur ajouté à la bougie pendant cette seconde (ventes au marché).
+Le momentum est la somme des hausses (ou des baisses) du prix d'une transaction à l'autre pendant la seconde. Tant que FPVa ≥ FPVv, la position est gardée ; dès que FPVa < FPVv, elle est clôturée (raison « Force vendeuse > acheteuse »). Stop-loss, break-even et stops suiveurs restent actifs ; si le flux de transactions est coupé, la sortie par écart EMA reprend.

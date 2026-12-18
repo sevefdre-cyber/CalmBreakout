@@ -211,6 +211,14 @@ fun SettingsScreen(pad: PaddingValues) {
                     { NumField("Stop-loss (0 = off)", s.stopLossPct, "%", Modifier.weight(1f)) { v -> upd { it.copy(stopLossPct = v) } } },
                     { NumField("Pause par jeton", s.cooldownMin.toDouble(), "min", Modifier.weight(1f), int = true) { v -> upd { it.copy(cooldownMin = v.toInt().coerceAtLeast(0)) } } },
                 )
+                NumField("Sortie FPV : dernières secondes (0 = off)", s.fpvWindowSec.toDouble(), "s", Modifier.fillMaxWidth(), int = true) { v -> upd { it.copy(fpvWindowSec = v.toInt().coerceIn(0, 120)) } }
+                Text(
+                    "Sortie FPV : après l'ouverture, chaque seconde, on compare la poussée des acheteurs (FPVa = momentum haussier × volume acheteur ajouté à la bougie) " +
+                        "à celle des vendeurs (FPVv = momentum baissier × volume vendeur ajouté à la bougie) sur la dernière seconde (1 = dernière seconde ; " +
+                        "plus grand = plus lissé). Tant que FPVa ≥ FPVv on garde la position ; dès que FPVa < FPVv on sort. Elle remplace la sortie « écart EMA décroissant » ; " +
+                        "stop-loss, break-even et stops suiveurs restent actifs. 0 = désactivée.",
+                    color = Pal.Muted, fontSize = 12.sp
+                )
                 NumField("Volume minimum sur 24 h", s.minVolume24h, "USDT", Modifier.fillMaxWidth()) { v -> upd { it.copy(minVolume24h = v) } }
               }
             }

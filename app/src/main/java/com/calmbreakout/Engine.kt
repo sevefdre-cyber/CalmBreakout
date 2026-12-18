@@ -231,6 +231,10 @@ class Engine(private val app: Context) {
     private val buying = HashSet<String>()
     private val selling = HashSet<String>()
     private val retryAt = HashMap<String, Long>()
+    private val fpv = java.util.concurrent.ConcurrentHashMap<String, FpvTracker>()
+    private val tradeFlow = FlowStream(wsClient, scope) { sym, price, quote, buyerTaker ->
+        fpv[sym]?.onTrade(System.currentTimeMillis(), price, quote, buyerTaker)
+    }
     private var keyWarned = false
     private var job: Job? = null
 
@@ -298,6 +302,7 @@ class Engine(private val app: Context) {
                 log("Erreur : ${e.message}")
                 status.value = "Erreur : ${e.message}"
                 stream.stop()
+                tradeFlow.stop()
                 running.value = false
             }
         }
@@ -310,6 +315,7 @@ class Engine(private val app: Context) {
             job = null
             j?.cancelAndJoin()
             stream.stop()
+            tradeFlow.stop()
             start()
         }
     }
@@ -318,6 +324,7 @@ class Engine(private val app: Context) {
         job?.cancel()
         job = null
         stream.stop()
+        tradeFlow.stop()
         running.value = false
         status.value = "Arrêté"
         conn.value = 0 to 0
@@ -418,11 +425,37 @@ class Engine(private val app: Context) {
         val wsUrl = if (s.realMarketData) Api.REAL_WS else Api.DEMO_WS
         stream.start(wsUrl, states.keys.map { "${it.lowercase()}@kline_${s.timeframe}" })
         status.value = "Scan actif · ${states.size} jetons"
+        // Flux de transactions pour la sortie FPV : positions déjà ouvertes reprises au démarrage comprises
+        tradeFlow.start(wsUrl)
+        open.keys.forEach { sym ->
+            fpv.getOrPut(sym) { FpvTracker(System.currentTimeMillis()) }
+            tradeFlow.add(sym)
+        }
 
         coroutineScope {
             launch { while (true) { publish(); delay(1000) } }
             launch { while (true) { loadBalance(); delay(30_000) } }
+            launch { while (true) { fpvTick(); delay(1000) } }
             for (c in candles) handle(c)
+        }
+    }
+
+    /**
+     * Sortie FPV, évaluée chaque seconde pour chaque position ouverte : on garde tant que FPVa >= FPVv, on clôture
+     * dès que FPVa < FPVv. Sans flux de transactions, la sortie par écart EMA prend le relais (voir manage).
+     */
+    private fun fpvTick() {
+        val s = store.flow.value
+        if (s.fpvWindowSec <= 0 || !tradeFlow.connected) return
+        val now = System.currentTimeMillis()
+        for (sym in open.keys.toList()) {
+            val p = open[sym] ?: continue
+            if (sym in selling || (retryAt[sym] ?: 0L) > now) continue
+            val snap = fpv[sym]?.snapshot(now, s.fpvWindowSec * 1000L) ?: continue
+            if (snap.ready && snap.fpvA < snap.fpvV) {
+                log("FPV $sym : FPVa ${fmtFpv(snap.fpvA)} < FPVv ${fmtFpv(snap.fpvV)} · hausse ${f(snap.upPct, 3)} % / baisse ${f(snap.downPct, 3)} % · achats ${f(snap.buyQuote, 0)} / ventes ${f(snap.sellQuote, 0)} USDT")
+                closePosition(p, "Force vendeuse > acheteuse")
+            }
         }
     }
 
@@ -571,8 +604,12 @@ class Engine(private val app: Context) {
             }
             // Le repli toléré grandit avec le pic : on laisse courir les grosses envolées.
             val drop = maxOf(s.exitDropPct, p.peakGap * s.trailPct / 100.0)
+            // Sortie FPV : décidée chaque seconde par fpvTick. Tant qu'elle est active, la sortie par écart EMA est suspendue ;
+            // si le flux de transactions est coupé, elle reprend.
+            val fpvDecides = s.fpvWindowSec > 0 && tradeFlow.connected && fpv.containsKey(sym)
             val reason: String? = when {
                 stopLevel > 0 && st.price <= stopLevel -> stopWhy
+                fpvDecides -> null
                 evalNow && g < p.peakGap && (g <= 0.0 || g <= p.peakGap - drop) -> "Écart EMA décroissant"
                 else -> null
             }
@@ -616,12 +653,14 @@ class Engine(private val app: Context) {
             return
         }
         buying.add(sym)
+        if (s.fpvWindowSec > 0) tradeFlow.add(sym) // le flux de transactions est prêt avant l'exécution
         log("Cassure détectée sur $sym · écart ${f(gap, 3)} %")
         scope.launch {
             try {
                 val r = api.marketBuy(s, sym, rule.base, s.quoteAmount)
                 val entry = r.quote / r.grossQty
                 open[sym] = Position(sym, r.netQty, entry, r.quote, System.currentTimeMillis(), gap, entry)
+                fpv[sym] = FpvTracker(System.currentTimeMillis()) // la mesure FPV repart de zéro à l'ouverture
                 files.savePositions(open.values)
                 st.armed = false
                 publishPositions()
@@ -634,6 +673,7 @@ class Engine(private val app: Context) {
                 log("Achat $sym refusé : ${e.message}")
             } finally {
                 buying.remove(sym)
+                if (sym !in open) tradeFlow.remove(sym)
             }
         }
     }
@@ -655,6 +695,8 @@ class Engine(private val app: Context) {
                     pnl / p.cost * 100.0, p.openedAt, System.currentTimeMillis(), reason
                 )
                 open.remove(p.symbol)
+                fpv.remove(p.symbol)
+                tradeFlow.remove(p.symbol)
                 files.savePositions(open.values)
                 files.appendTrade(rec)
                 journal.value = listOf(rec) + journal.value

@@ -144,6 +144,7 @@ class SettingsStore(ctx: Context) {
             signalOnClose = plain.getBoolean("signalOnClose", d.signalOnClose),
             quoteAmount = dbl("quoteAmount", d.quoteAmount),
             maxPositions = plain.getInt("maxPositions", d.maxPositions),
+            fpvWindowSec = plain.getInt("fpvWindowSec", d.fpvWindowSec),
             minVolume24h = dbl("minVolume24h", d.minVolume24h),
             minPrice = dbl("minPrice", d.minPrice),
             maxPrice = dbl("maxPrice", d.maxPrice),
@@ -161,6 +162,7 @@ class SettingsStore(ctx: Context) {
             .putBoolean("signalOnClose", s.signalOnClose)
             .putString("quoteAmount", s.quoteAmount.toString())
             .putInt("maxPositions", s.maxPositions)
+            .putInt("fpvWindowSec", s.fpvWindowSec)
             .putString("minVolume24h", s.minVolume24h.toString())
             .putString("minPrice", s.minPrice.toString())
             .putString("maxPrice", s.maxPrice.toString())

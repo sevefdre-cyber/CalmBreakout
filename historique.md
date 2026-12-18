@@ -106,6 +106,44 @@ Demande : filtrer les cassures lentes ; la cassure doit être rapide ; le filtre
 
 ---
 
+## Version 23 — sortie FPV (force de poussée de volume)
+
+Constat : le scanner fonctionne comme prévu. Premier trade du journal : WCTUSDT acheté à 0,02379 à 12:04:14, revendu 22 s plus tard à 0,02339 (−1,79 %), raison « Écart EMA décroissant ». La capture montre une bougie avec une mèche haute isolée (0,02409) : entrée au sommet d'un pic, puis retour du prix.
+
+Demande : stratégie de sortie par FPVa = Momentum × Volume acheteur contre FPVv = Momentum × Volume vendeur ; garder tant que FPVa ≥ FPVv, sortir dès que FPVa < FPVv.
+
+- Remarque : avec un seul momentum commun, il s'annule dans la comparaison (on ne comparerait que les volumes) et change de signe si le prix baisse. Implémentation retenue : momentum haussier = somme des hausses du prix (%) sur la fenêtre, momentum baissier = somme des baisses ; FPVa = haussier × volume acheteur, FPVv = baissier × volume vendeur.
+- Volume acheteur = volume exécuté par des acheteurs au marché (champ `Q` du flux de bougies, en USDT), volume vendeur = le reste. Le flux bougies donne une mise à jour toutes les 1 à 2 s.
+- Nouveau fichier `Fpv.kt` (suivi par position, remis à zéro à l'ouverture), flux enrichi (`quote`, `buyQuote`), réglage global « Sortie FPV : fenêtre » (1 s par défaut depuis la version 25, 0 = off).
+- Chauffe de quelques secondes après l'ouverture : seuls les stops sur le prix agissent. Remplace la sortie « écart EMA décroissant » quand elle est active ; sans données récentes (> 15 s), retour à la sortie classique. Stop-loss, break-even, stops suiveurs et repli du gain restent actifs.
+- Le journal affiche les valeurs au moment de la sortie (FPVa, FPVv, hausse/baisse, achats/ventes).
+- Non reproduit dans le backtest : il travaille sur des bougies, sans le détail intra-bougie.
+
+---
+
+## Version 24 — FPV mesurée chaque seconde sur la bougie en cours
+
+Précision de l'utilisateur : la FPV se calcule chaque seconde, sur la même bougie, à chaque variation de volume, à partir des dernières valeurs de variation du volume en fonction du momentum ; ce n'est pas une FPV sur 24 h.
+
+- La version 23 s'appuyait sur le flux de bougies (une mise à jour toutes les 2 s en 15 min). Remplacée par un flux de transactions (`FlowStream.kt`, aggTrade) ouvert seulement pour les positions : abonnement dès l'ordre d'achat, désabonnement à la clôture, reconnexion automatique, positions reprises au démarrage incluses.
+- `Fpv.kt` : chaque transaction alimente la seconde en cours (volume acheteur si l'acheteur est preneur de liquidité, sinon vendeur, en USDT ; dernier prix). Fenêtre glissante sur les N dernières secondes (10 s par défaut) : momentum haussier/baissier = somme des hausses/baisses du prix d'une seconde à l'autre ; FPVa = haussier × volume acheteur ; FPVv = baissier × volume vendeur.
+- Évaluation chaque seconde (`fpvTick`) : on garde tant que FPVa ≥ FPVv, on sort dès que FPVa < FPVv (raison « Force vendeuse > acheteuse »). Chauffe de 2,5 s après l'ouverture. Sans flux de transactions connecté, retour à la sortie par écart EMA.
+- Retrait des champs de volume ajoutés au flux de bougies en version 23 (plus utilisés).
+
+---
+
+## Version 25 — FPV sur la dernière seconde
+
+Précision de l'utilisateur : FPVa = momentum haussier × volume acheteur ajouté à la bougie pendant la dernière seconde ; FPVv = momentum baissier × volume vendeur (volume « perdant ») ajouté à la bougie pendant la dernière seconde.
+
+- `Fpv.kt` réécrit : transactions regroupées par tranches de 100 ms ; la mesure porte sur la dernière seconde glissante (réglage « Sortie FPV » : 1 par défaut = dernière seconde, plus grand = plus lissé, 0 = off).
+- Momentum haussier/baissier = somme des hausses/baisses du prix d'une transaction à l'autre pendant la fenêtre (les deux camps peuvent être non nuls).
+- Volume acheteur = volume ajouté par des achats au marché ; volume vendeur = volume ajouté par des ventes au marché.
+- Évaluation chaque seconde ; chauffe de 2 s après l'ouverture ; aucune transaction dans la fenêtre = FPVa = FPVv = 0, position gardée.
+- Risque connu : sur une seule seconde la mesure est très sensible au bruit ; les sorties peuvent être rapides. À ajuster en observant les trades Demo.
+
+---
+
 ## Prochaines étapes possibles
 1. Relancer le build GitHub Actions après suppression de `Explosion.kt` ; corriger les éventuelles erreurs restantes (code jamais compilé en local).
 2. Tester **INIT** et **ALGO** en 1h (profondeur 5 000 ou plus) dans « Vérifier sur un jeton » ; ajuster les seuils si ces deux exemples sont manqués.

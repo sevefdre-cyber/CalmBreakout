@@ -37,6 +37,7 @@ data class Settings(
     val giveBackPct: Double = 0.0,   // sortie : on rend au plus ce % du gain latent maximal du prix (0 = off)
     val momBars: Int = 3,            // filtre de momentum : nombre de bougies mesurées (0 = off, max 6)
     val momPct: Double = 2.8,        // le prix doit avoir gagné au moins ce % sur ces bougies pour autoriser l'ordre (0 = off)
+    val fpvWindowSec: Int = 1,       // sortie FPV : nombre de dernières secondes comparées, 1 = la dernière seconde (0 = off, sortie par écart EMA)
     val minVolume24h: Double = 200_000.0,
     val minPrice: Double = 0.0,      // 0 = pas de limite
     val maxPrice: Double = 0.0,      // 0 = pas de limite
