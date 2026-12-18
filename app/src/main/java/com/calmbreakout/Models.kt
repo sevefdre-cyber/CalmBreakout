@@ -35,6 +35,8 @@ data class Settings(
     val confirmBars: Int = 0,        // nb de bougies consécutives à écart croissant exigées (0 = off, max 3)
     val breakHighBars: Int = 0,      // la clôture doit dépasser les N clôtures précédentes (0 = off, max 6)
     val giveBackPct: Double = 0.0,   // sortie : on rend au plus ce % du gain latent maximal du prix (0 = off)
+    val momBars: Int = 3,            // filtre de momentum : nombre de bougies mesurées (0 = off, max 6)
+    val momPct: Double = 2.8,        // le prix doit avoir gagné au moins ce % sur ces bougies pour autoriser l'ordre (0 = off)
     val minVolume24h: Double = 200_000.0,
     val minPrice: Double = 0.0,      // 0 = pas de limite
     val maxPrice: Double = 0.0,      // 0 = pas de limite
@@ -58,27 +60,31 @@ data class Profile(
     val confirmBars: Int = 0,
     val breakHighBars: Int = 0,
     val giveBackPct: Double = 0.0,
+    val momBars: Int = 3,
+    val momPct: Double = 2.8,
 )
 
 object Profiles {
     /** Valeurs de départ optimisées : l'amplitude d'une bougie croît ~ racine du temps (×1,4 pour 30 m, ×2 pour 1 h). */
     fun defaults(tf: String): Profile = when (tf) {
-        "30m" -> Profile(0.21, 8, 0.57, 0.28, 4.0, 120, 35.0, 3.0, 7.0, 0.0)
-        "1h" -> Profile(0.30, 6, 0.80, 0.40, 5.0, 240, 35.0, 5.0, 10.0, 0.0)
-        else -> Profile(0.15, 8, 0.40, 0.20, 3.0, 60, 35.0, 2.0, 5.0, 0.0)
+        // Momentum : hausse minimale en N bougies (4 % pour 1 h, ajusté en racine du temps)
+        "30m" -> Profile(0.21, 8, 0.57, 0.28, 4.0, 120, 35.0, 3.0, 7.0, 0.0, momBars = 3, momPct = 2.8)
+        "1h" -> Profile(0.30, 6, 0.80, 0.40, 5.0, 240, 35.0, 5.0, 10.0, 0.0, momBars = 3, momPct = 4.0)
+        else -> Profile(0.15, 8, 0.40, 0.20, 3.0, 60, 35.0, 2.0, 5.0, 0.0, momBars = 3, momPct = 2.0)
     }
 }
 
 fun Settings.profile() = Profile(
     calmGapPct, calmBars, entryGapPct, exitDropPct, stopLossPct, cooldownMin,
-    trailPct, breakEvenPct, maxExtPct, minVolRatio, priceTrailPct, confirmBars, breakHighBars, giveBackPct
+    trailPct, breakEvenPct, maxExtPct, minVolRatio, priceTrailPct, confirmBars, breakHighBars, giveBackPct, momBars, momPct
 )
 
 fun Settings.withProfile(p: Profile) = copy(
     calmGapPct = p.calmGapPct, calmBars = p.calmBars, entryGapPct = p.entryGapPct,
     exitDropPct = p.exitDropPct, stopLossPct = p.stopLossPct, cooldownMin = p.cooldownMin,
     trailPct = p.trailPct, breakEvenPct = p.breakEvenPct, maxExtPct = p.maxExtPct, minVolRatio = p.minVolRatio,
-    priceTrailPct = p.priceTrailPct, confirmBars = p.confirmBars, breakHighBars = p.breakHighBars, giveBackPct = p.giveBackPct
+    priceTrailPct = p.priceTrailPct, confirmBars = p.confirmBars, breakHighBars = p.breakHighBars, giveBackPct = p.giveBackPct,
+    momBars = p.momBars, momPct = p.momPct
 )
 
 data class SymbolView(

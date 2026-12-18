@@ -178,6 +178,14 @@ class SymState(val symbol: String) {
         return true
     }
 
+    /** Momentum : hausse en % du prix sur les N dernières bougies (en direct, la bougie en cours est incluse). */
+    fun momentum(s: Settings, live: Double?): Double {
+        val n = s.momBars.coerceIn(1, 6)
+        val base = if (live == null) ch[n] else ch[n - 1]
+        val last = live ?: ch[0]
+        return if (base > 0) (last / base - 1.0) * 100.0 else 0.0
+    }
+
     fun updateLive(p: Double) {
         if (ema25.isNaN()) return
         val e7 = p * K7 + ema7 * (1 - K7)
@@ -573,6 +581,8 @@ class Engine(private val app: Context) {
         if (s.maxExtPct > 0 && ext > s.maxExtPct) return
         if (s.minVolRatio > 0 && st.volRatio < s.minVolRatio) return
         if (!st.confirmed(s)) return
+        // Filtre de momentum : feu vert obligatoire, la cassure doit être rapide
+        if (s.momBars > 0 && s.momPct > 0 && st.momentum(s, if (s.signalOnClose) null else st.price) < s.momPct) return
         if (sym in buying || open.size + buying.size >= s.maxPositions) return
         if (now - st.lastTrade < s.cooldownMin * 60_000L) return
         if (st.volume24h < s.minVolume24h || st.bars < 30 || !passes(st, s)) return

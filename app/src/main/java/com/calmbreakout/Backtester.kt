@@ -27,7 +27,8 @@ private fun f2(x: Double, d: Int = 2) = String.format(java.util.Locale.US, "%.$d
 fun describeQ(p: QProfile, tfMin: Int = 60): String {
     val sc = sqrt(tfMin / 60.0)
     return "boîte de calme ${f2(p.calmHours, 0)} h, amplitude ≤ ${f2(p.boxPct * sc, 1)} % · clôture ≥ ${f2(p.breakPct * sc, 1)} % au-dessus · " +
-        "bougie ≥ ${f2(p.rangeMult, 1)}× celles de la boîte · volume ≥ ${f2(p.volMin, 1)}× · pas de poursuite au-delà de ${f2(p.chasePct * sc, 0)} % · " +
+        "bougie ≥ ${f2(p.rangeMult, 1)}× celles de la boîte · volume ≥ ${f2(p.volMin, 1)}× · " +
+        (if (p.momBars > 0) "momentum ≥ ${f2(p.momPct * sc, 1)} % en ${p.momBars} bougies · " else "") + "pas de poursuite au-delà de ${f2(p.chasePct * sc, 0)} % · " +
         "risque max ${f2(p.maxRiskPct * sc, 0)} % · après +1 R on rend au plus ${f2(p.giveBack * 100, 0)} % du gain · sortie si +1 R absent après ${p.timeStop} bougies"
 }
 
@@ -158,7 +159,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                 val moves = findMoves(d, det, diag, p, thr, tfMin)
                 val c = diag.counts
                 val summary = "${diag.signals} signal(s) · cassures candidates refusées : boîte trop large ${c[Why.WIDE_BOX]}, " +
-                    "clôture trop basse ${c[Why.WEAK_BREAK]}, bougie trop petite ${c[Why.SMALL_RANGE]}, volume ${c[Why.LOW_VOLUME]}, " +
+                    "clôture trop basse ${c[Why.WEAK_BREAK]}, bougie trop petite ${c[Why.SMALL_RANGE]}, volume ${c[Why.LOW_VOLUME]}, momentum ${c[Why.LOW_MOMENTUM]}, " +
                     "mèche haute ${c[Why.WEAK_CLOSE]}, poursuite ${c[Why.CHASE]}, risque ${c[Why.RISK_BIG] + c[Why.RISK_SMALL]}"
                 val hint = if (diag.signals == 0) "Aucun trade avec le réglage « ${p.name} » : voir les raisons ci-dessous pour chaque grosse hausse."
                 else ""
@@ -203,6 +204,7 @@ class Backtester(private val api: Api, private val store: SettingsStore) {
                         Why.WIDE_BOX -> "Pas de boîte de calme : amplitude de ${f2(diag.boxArr[at], 1)} % avant la bougie (max ${f2(p.boxPct * sc, 1)} % sur ${f2(p.calmHours, 0)} h)"
                         Why.SMALL_RANGE -> "Bougie seulement ${f2(diag.rangeArr[at], 1)}× celles de la boîte (min ${f2(p.rangeMult, 1)}×)"
                         Why.LOW_VOLUME -> "Volume ${f2(d.vr[at], 1)}× la moyenne (min ${f2(p.volMin, 1)}×)"
+                        Why.LOW_MOMENTUM -> "Cassure trop lente : +${f2(diag.momArr[at], 1)} % en ${p.momBars} bougies (min ${f2(p.momPct * sc, 1)} %)"
                         0 -> "Aucune bougie verte de cassure exploitable au départ de la hausse"
                         else -> (Why.LABELS[code] ?: "refusée").replaceFirstChar { it.uppercase() }
                     }

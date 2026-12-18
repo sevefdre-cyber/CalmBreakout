@@ -12,9 +12,11 @@ import kotlin.math.sqrt
  *     (haut − bas ≤ boxPct). C'est la phase plate où EMA7, EMA25 et EMA99 sont enchevêtrées.
  *  2. Cassure : une bougie verte clôture au-dessus du haut de la boîte, avec une amplitude bien supérieure
  *     à celle des bougies de la boîte, un volume élevé et une clôture près de son plus haut.
- *  3. Pas de poursuite : on refuse si le prix a déjà trop grimpé au-dessus de la boîte.
- *  4. Risque : stop sous le bas de la bougie de cassure ; résultat mesuré en R (1 R = le risque pris).
- *  5. Sortie : on laisse courir. Dès +1 R, le stop monte et ne rend qu'une fraction du gain maximal.
+ *  3. Momentum : la cassure doit être rapide. La clôture a gagné au moins momPct sur les momBars dernières
+ *     bougies. C'est le feu vert : sans lui, aucun ordre.
+ *  4. Pas de poursuite : on refuse si le prix a déjà trop grimpé au-dessus de la boîte.
+ *  5. Risque : stop sous le bas de la bougie de cassure ; résultat mesuré en R (1 R = le risque pris).
+ *  6. Sortie : on laisse courir. Dès +1 R, le stop monte et ne rend qu'une fraction du gain maximal.
  *     Si +1 R n'est pas atteint dans le délai, on sort.
  *
  * Les valeurs en % sont données pour 1 h ; elles sont ajustées à l'intervalle (racine du temps).
@@ -30,12 +32,14 @@ data class QProfile(
     val maxRiskPct: Double,  // refus si le stop initial est plus loin que ce % de l'entrée
     val giveBack: Double,    // part du gain maximal que la sortie peut rendre (après +1 R)
     val timeStop: Int,       // sortie si +1 R n'est pas atteint après ce nombre de bougies
+    val momBars: Int,        // filtre de momentum : nombre de bougies mesurées (0 = désactivé)
+    val momPct: Double,      // hausse minimale de la clôture sur ces bougies, en %
 ) {
     companion object {
         val PRESETS = listOf(
-            QProfile("Strict", 24.0, 8.0, 2.0, 4.0, 4.0, 10.0, 8.0, 0.35, 8),
-            QProfile("Équilibré", 18.0, 11.0, 1.5, 3.0, 3.0, 14.0, 9.0, 0.40, 10),
-            QProfile("Souple", 12.0, 15.0, 1.0, 2.5, 2.0, 20.0, 10.0, 0.45, 12),
+            QProfile("Strict", 24.0, 8.0, 2.0, 4.0, 4.0, 10.0, 8.0, 0.35, 8, 2, 5.0),
+            QProfile("Équilibré", 18.0, 11.0, 1.5, 3.0, 3.0, 14.0, 9.0, 0.40, 10, 3, 4.0),
+            QProfile("Souple", 12.0, 15.0, 1.0, 2.5, 2.0, 20.0, 10.0, 0.45, 12, 3, 3.0),
         )
     }
 }
@@ -91,15 +95,17 @@ internal object Why {
     const val WEAK_BREAK = 2
     const val SMALL_RANGE = 3
     const val LOW_VOLUME = 4
-    const val WEAK_CLOSE = 5
-    const val CHASE = 6
-    const val RISK_BIG = 7
-    const val RISK_SMALL = 8
+    const val LOW_MOMENTUM = 5
+    const val WEAK_CLOSE = 6
+    const val CHASE = 7
+    const val RISK_BIG = 8
+    const val RISK_SMALL = 9
     val LABELS = mapOf(
         WIDE_BOX to "pas de boîte de calme (le prix a trop bougé avant)",
         WEAK_BREAK to "clôture pas assez au-dessus du haut de la boîte",
         SMALL_RANGE to "bougie trop petite par rapport aux bougies de la boîte",
         LOW_VOLUME to "volume insuffisant",
+        LOW_MOMENTUM to "momentum insuffisant : cassure trop lente",
         WEAK_CLOSE to "clôture trop loin du plus haut (grosse mèche)",
         CHASE to "prix déjà trop loin au-dessus de la boîte",
         RISK_BIG to "stop trop éloigné (risque trop grand)",
@@ -112,13 +118,15 @@ internal class QDiag {
     var inPosArr = BooleanArray(0)
     var boxArr = DoubleArray(0)   // amplitude de la boîte en % avant chaque bougie
     var rangeArr = DoubleArray(0) // amplitude de la bougie / amplitude moyenne de la boîte
-    val counts = IntArray(9)
+    var momArr = DoubleArray(0)   // hausse de la clôture sur les dernières bougies, en %
+    val counts = IntArray(10)
     var signals = 0
     fun alloc(n: Int) {
         blockArr = IntArray(n)
         inPosArr = BooleanArray(n)
         boxArr = DoubleArray(n)
         rangeArr = DoubleArray(n)
+        momArr = DoubleArray(n)
     }
 }
 
@@ -132,7 +140,9 @@ internal fun simulateQ(
     val breakMin = p.breakPct * sc / 100.0
     val chaseMax = p.chasePct * sc / 100.0
     val riskCap = p.maxRiskPct * sc / 100.0
+    val momMin = p.momPct * sc / 100.0
     val nBox = max(4, ceil(p.calmHours * 60.0 / tfMin).toInt())
+    val momN = p.momBars.coerceIn(0, 6).coerceAtMost(nBox)
     for (d in data) {
         val n = d.c.size
         diag?.alloc(n)
@@ -188,7 +198,8 @@ internal fun simulateQ(
             val rMult = if (avgRange > 0) range / avgRange else 0.0
             val cpos = (d.c[i] - d.l[i]) / range
             val above = d.c[i] / hi - 1.0
-            if (diag != null) { diag.boxArr[i] = box * 100.0; diag.rangeArr[i] = rMult }
+            val mom = if (momN > 0) d.c[i] / d.c[i - momN] - 1.0 else 0.0
+            if (diag != null) { diag.boxArr[i] = box * 100.0; diag.rangeArr[i] = rMult; diag.momArr[i] = mom * 100.0 }
             val stopLvl = d.l[i] * 0.999
             val ePrice = d.o[i + 1] * (1 + SLIP)
             val rf = (ePrice - stopLvl) / ePrice
@@ -197,6 +208,7 @@ internal fun simulateQ(
                 above < breakMin -> Why.WEAK_BREAK
                 rMult < p.rangeMult -> Why.SMALL_RANGE
                 d.vr[i] < p.volMin -> Why.LOW_VOLUME
+                momN > 0 && mom < momMin -> Why.LOW_MOMENTUM
                 cpos < 0.6 -> Why.WEAK_CLOSE
                 above > chaseMax -> Why.CHASE
                 rf > riskCap -> Why.RISK_BIG

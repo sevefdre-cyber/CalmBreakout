@@ -88,6 +88,8 @@ class SettingsStore(ctx: Context) {
             confirmBars = plain.getInt("p.$tf.confirmBars", d.confirmBars),
             breakHighBars = plain.getInt("p.$tf.breakHighBars", d.breakHighBars),
             giveBackPct = dbl("p.$tf.giveBackPct", d.giveBackPct),
+            momBars = plain.getInt("p.$tf.momBars", d.momBars),
+            momPct = dbl("p.$tf.momPct", d.momPct),
         )
     }
 
@@ -107,6 +109,8 @@ class SettingsStore(ctx: Context) {
             .putInt("p.$tf.confirmBars", p.confirmBars)
             .putInt("p.$tf.breakHighBars", p.breakHighBars)
             .putString("p.$tf.giveBackPct", p.giveBackPct.toString())
+            .putInt("p.$tf.momBars", p.momBars)
+            .putString("p.$tf.momPct", p.momPct.toString())
             .apply() // écriture en arrière-plan
     }
 

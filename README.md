@@ -25,6 +25,7 @@ Scanner de jetons spot Binance (hors stablecoins) qui repère les phases de calm
 Onglet **Backtest** : peu de trades, chacun visant une grosse envolée comme INIT (13/12/2026) et ALGO (03/12/2026) en 1h.
 - Boîte de calme : le prix reste dans une boîte étroite pendant 12 à 24 h (EMA7, EMA25 et EMA99 enchevêtrées).
 - Cassure : bougie verte qui clôture au-dessus de la boîte, bien plus grande que les bougies de la boîte, avec un gros volume et une clôture près du plus haut.
+- Momentum : la clôture doit avoir gagné un minimum sur les 2 à 3 dernières bougies (cassure rapide). C'est le feu vert avant tout ordre ; il s'applique aussi au scanner (Réglages : « Momentum sur » et « Momentum min », 0 = désactivé).
 - Pas de poursuite si le prix est déjà trop haut. Stop sous la bougie de cassure ; résultats en R (1 R = le risque pris).
 - Sortie : après +1 R, le stop suit et ne rend qu'une part du gain maximal ; sortie si +1 R n'est pas atteint dans le délai.
 Trois réglages fixes (Strict, Équilibré, Souple) sont comparés, sans optimisation : les 70 % anciens et les 30 % récents sont affichés séparément.
